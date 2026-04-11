@@ -7,6 +7,8 @@
 
 #include <atomic>
 #include <string>
+#include <thread>
+#include <vector>
 
 #include "helper/network.h"
 #include "helper/random.h"
@@ -60,6 +62,7 @@ class Raop {
 
   bool is_started_ = false;
   std::atomic<bool> should_stop_{false};
+  std::vector<std::thread> threads_;
 
   const std::string rtsp_ip_addr_;
   const uint32_t rtsp_port_;

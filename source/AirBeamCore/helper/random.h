@@ -5,6 +5,7 @@
 #include <atomic>
 #include <cstdint>
 #include <mutex>
+#include <random>
 #include <string>
 
 namespace AirBeamCore {
@@ -29,6 +30,7 @@ class RandomGenerator {
   uint16_t deterministic_seq_number_ = 0;
   std::atomic<bool> use_deterministic_{false};
   std::mutex mtx_;
+  std::mt19937_64 gen_;
 };
 }  // namespace helper
 }  // namespace AirBeamCore

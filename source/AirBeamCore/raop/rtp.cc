@@ -20,6 +20,7 @@ static std::atomic<bool> g_deterministic_mode{false};
 static uint32_t g_next_seconds = 0;
 static uint32_t g_next_fraction = 0;
 static std::mutex g_ntp_mutex;
+static std::atomic<uint16_t> g_sync_seq{0};
 
 void NtpTime::SetDeterministicMode(bool enabled) {
   g_deterministic_mode.store(enabled, std::memory_order_release);
@@ -99,6 +100,7 @@ static void write_be64(uint8_t* data, uint64_t value) {
 
 RtpHeader RtpHeader::Deserialize(const uint8_t* data, size_t size) {
   RtpHeader header;
+  if (size < 4) return header;
   header.proto = data[0];
   header.type = data[1];
   header.seq = read_be16(data + 2);
@@ -113,6 +115,7 @@ void RtpHeader::Serialize(uint8_t* data) const {
 
 NtpTime NtpTime::Deserialize(const uint8_t* data, size_t size) {
   NtpTime ntp_time;
+  if (size < 8) return ntp_time;
   ntp_time.seconds = read_be32(data);
   ntp_time.fraction = read_be32(data + 4);
   return ntp_time;
@@ -168,6 +171,7 @@ std::string NtpTime::ToString() const {
 
 RtpTimePacket RtpTimePacket::Deserialize(const uint8_t* data, size_t size) {
   RtpTimePacket packet;
+  if (size < 32) return packet;
 
   packet.header = RtpHeader::Deserialize(data, size);
   packet.dummy = read_be32(data + 4);
@@ -195,6 +199,7 @@ std::string RtpTimePacket::ToString() const {
 
 RtpLostPacket RtpLostPacket::Deserialize(const uint8_t* data, size_t size) {
   RtpLostPacket packet;
+  if (size < 8) return packet;
   packet.header = RtpHeader::Deserialize(data, size);
   packet.seq_number = read_be16(data + 4);
   packet.n = read_be16(data + 6);
@@ -211,7 +216,7 @@ RtpSyncPacket RtpSyncPacket::Build(uint64_t timestamp, uint64_t sample_rate,
   RtpSyncPacket pkt;
   pkt.header.proto = 0x80 | (first ? 0x10 : 0x00);
   pkt.header.type = 0x54 | 0x80;
-  pkt.header.seq = 7;
+  pkt.header.seq = g_sync_seq.fetch_add(1, std::memory_order_relaxed);
   pkt.curr_time = NtpTime::FromTimestamp(timestamp, kSampleRate44100);
 
   pkt.rtp_timestamp = static_cast<uint32_t>(timestamp);

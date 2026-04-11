@@ -54,8 +54,14 @@ ErrCode TCPClient::Connect(const std::string& ip, int port) {
 
 ErrCode TCPClient::Write(const std::string& data) {
   if (sockfd_ < 0) return kErrTcpSocketCreate;
-  ssize_t sent = send(sockfd_, data.data(), data.size(), 0);
-  return sent < 0 ? kErrTcpSend : kOk;
+  size_t total_sent = 0;
+  while (total_sent < data.size()) {
+    ssize_t sent =
+        send(sockfd_, data.data() + total_sent, data.size() - total_sent, 0);
+    if (sent <= 0) return kErrTcpSend;
+    total_sent += static_cast<size_t>(sent);
+  }
+  return kOk;
 }
 
 ErrCode TCPClient::Read(std::string& data) {

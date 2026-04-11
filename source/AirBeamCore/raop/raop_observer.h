@@ -10,6 +10,15 @@
 namespace AirBeamCore {
 namespace raop {
 
+// Observer interface for Raop.
+//
+// Thread Safety:
+// - Callbacks may be invoked from multiple threads concurrently.
+// - Implementations must be thread-safe.
+//
+// Lifetime:
+// - Observer must outlive the Raop instance.
+// - Unregister by calling SetObserver(nullptr) before destroying observer.
 class RaopObserver {
  public:
   virtual ~RaopObserver() = default;

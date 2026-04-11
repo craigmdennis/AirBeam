@@ -62,10 +62,14 @@ RtspMessage RtspMessage::Parse(const std::string& content) {
   RtspMessage msg;
 
   auto it = content.begin();
+  auto end = content.end();
 
-  while (*it != '\r' && *(it + 1) != '\n') {
+  while (it != end && it + 1 != end && *it != '\r' && *(it + 1) != '\n') {
     msg.start_line_.push_back(*it);
     it++;
+  }
+  if (it == end || it + 1 == end) {
+    return msg;
   }
   it += 2;
 
@@ -73,22 +77,28 @@ RtspMessage RtspMessage::Parse(const std::string& content) {
     std::string key;
     std::string value;
 
+    if (it == end || it + 1 == end) {
+      break;
+    }
+
     if (*it == '\r' && *(it + 1) == '\n') {
       it += 2;
       break;
     }
 
-    while (*it != ':') {
+    while (it != end && *it != ':') {
       key.push_back(*it);
       it++;
     }
 
+    if (it == end) break;
     it += 2;
 
-    while (*it != '\r' && *(it + 1) != '\n') {
+    while (it != end && it + 1 != end && *it != '\r' && *(it + 1) != '\n') {
       value.push_back(*it);
       it++;
     }
+    if (it == end || it + 1 == end) break;
     it += 2;
 
     msg.headers_.emplace_back(key, value);

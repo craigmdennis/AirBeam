@@ -63,9 +63,33 @@ void Raop::Start() {
 void Raop::Stop() {
   if (!is_started_) return;
   should_stop_.store(true);
+
   ctrl_server_.Close();
   time_server_.Close();
   audio_server_.Close();
+
+  for (auto& t : threads_) {
+    if (t.joinable()) {
+      t.join();
+    }
+  }
+  threads_.clear();
+
+  if (rtsp_client_.GetRemoteNetAddr().ip_.length() > 0) {
+    std::string uri = fmt::format("rtsp://{}/{}", rtsp_ip_addr_, sid_);
+    auto request =
+        AirBeamCore::raop::RtspMsgBuilder<AirBeamCore::raop::RtspReqMessage>()
+            .SetMethod("TEARDOWN")
+            .SetUri(uri)
+            .AddHeader("CSeq", std::to_string(status_.seq_number.fetch_add(1)))
+            .AddHeader("User-Agent", "iTunes/7.6.2 (Windows; N;)")
+            .AddHeader("Client-Instance", sci_)
+            .AddHeader("Session", "1")
+            .Build();
+    RtspRespMessage response;
+    rtsp_client_.DoRequest(request, response);
+  }
+
   rtsp_client_.Close();
   is_started_ = false;
 }
@@ -83,9 +107,8 @@ void Raop::AcceptFrame() {
     uint64_t sleep_frames = (status_.head_ts + kPCMChunkLength) - now_ts;
     auto sleep_duration =
         std::chrono::seconds(sleep_frames / kSampleRate44100) +
-        std::chrono::nanoseconds(static_cast<uint32_t>(
-            (sleep_frames % kSampleRate44100) *
-            static_cast<uint64_t>(UINT32_MAX) / (kSampleRate44100 - 1)));
+        std::chrono::nanoseconds((sleep_frames % kSampleRate44100) *
+                                 1'000'000'000ULL / kSampleRate44100);
     std::this_thread::sleep_for(sleep_duration);
   }
 }
@@ -93,11 +116,11 @@ void Raop::AcceptFrame() {
 void Raop::SendChunk(const RtpAudioPacketChunk& chunk) {
   if (!is_started_) return;
 
-  status_.seq_number += 1;
+  uint16_t seq = status_.seq_number.fetch_add(1);
   RtpAudioPacket packet;
   packet.header.proto = 0x80;
   packet.header.type = first_pkt_ ? 0xE0 : 0x60;
-  packet.header.seq = status_.seq_number;
+  packet.header.seq = seq;
   packet.timestamp = status_.head_ts;
   packet.ssrc = ssrc_;
   packet.data = chunk;
@@ -119,21 +142,17 @@ void Raop::SendChunk(const RtpAudioPacketChunk& chunk) {
                            buffer.data() + 12, buffer.size() - 12);
   }
 
-  std::string data;
-  data.resize(buffer.size());
-  memcpy(const_cast<uint8_t*>(reinterpret_cast<const uint8_t*>(data.c_str())),
-         buffer.data(), buffer.size());
+  std::string data(reinterpret_cast<const char*>(buffer.data()), buffer.size());
   int ret = audio_server_.Write(remote_audio_addr_, data);
   if (ret != kOk) {
     ABDebugLog("audio_server_.Write failed, ret=%d", ret);
-    exit(-1);
     return;
   }
   status_.head_ts += kPCMChunkLength;
 }
 
 void Raop::SetVolume(uint8_t volume_percent) {
-  status_.seq_number += 1;
+  uint16_t seq = status_.seq_number.fetch_add(1);
   Volume volume = Volume::FromPercent(volume_percent);
   std::string body = fmt::format("volume: {}\r\n", volume.GetValue());
   std::string uri = fmt::format("rtsp://{}/{}", rtsp_ip_addr_, sid_);
@@ -144,7 +163,7 @@ void Raop::SetVolume(uint8_t volume_percent) {
           .SetUri(uri)
           .AddHeader("Content-Type", "text/parameters")
           .AddHeader("Content-Length", std::to_string(body.size()))
-          .AddHeader("CSeq", std::to_string(status_.seq_number++))
+          .AddHeader("CSeq", std::to_string(seq))
           .AddHeader("User-Agent", "iTunes/7.6.2 (Windows; N;)")
           .AddHeader("Client-Instance", sci_)
           .AddHeader("Session", "1")
@@ -154,8 +173,6 @@ void Raop::SetVolume(uint8_t volume_percent) {
   int ret = rtsp_client_.DoRequest(request, response);
   if (ret != kOk) {
     ABDebugLog("rtsp_client_.DoRequest failed, ret=%d", ret);
-    exit(-1);
-    return;
   }
 }
 
@@ -196,13 +213,14 @@ void Raop::Announce() {
       {"a", "rtpmap:96 L16/44100/2"}};
   std::string sdp = JoinKVStrOrdered(sdp_map, "=", "\r\n") + "\r\n";
 
+  uint16_t seq = status_.seq_number.fetch_add(1);
   auto request =
       AirBeamCore::raop::RtspMsgBuilder<AirBeamCore::raop::RtspReqMessage>()
           .SetMethod("ANNOUNCE")
           .SetUri(uri)
           .AddHeader("Content-Type", "application/sdp")
           .AddHeader("Content-Length", std::to_string(sdp.size()))
-          .AddHeader("CSeq", std::to_string(status_.seq_number++))
+          .AddHeader("CSeq", std::to_string(seq))
           .AddHeader("User-Agent", "iTunes/7.6.2 (Windows; N;)")
           .AddHeader("Client-Instance", sci_)
           .SetBody(sdp)
@@ -211,8 +229,6 @@ void Raop::Announce() {
   int ret = rtsp_client_.DoRequest(request, response);
   if (ret != kOk) {
     ABDebugLog("rtsp_client_.DoRequest failed, ret=%d", ret);
-    exit(-1);
-    return;
   }
 }
 
@@ -221,16 +237,14 @@ void Raop::BindCtrlAndTimePort() {
   ret = ctrl_server_.Bind();
   if (ret != kOk) {
     ABDebugLog("ctrl_server_.Bind, ret=%d", ret);
-    exit(-1);
     return;
   }
   ret = time_server_.Bind();
   if (ret != kOk) {
     ABDebugLog("time_server_.Bind, ret=%d", ret);
-    exit(-1);
     return;
   }
-  (new std::thread([&]() {
+  threads_.emplace_back([this]() {
     helper::NetAddr remote_addr;
     uint8_t buffer[32];
     std::string data;
@@ -240,7 +254,6 @@ void Raop::BindCtrlAndTimePort() {
       if (ret != kOk) {
         if (should_stop_.load()) return;
         ABDebugLog("time_server_.Read failed, ret=%d", ret);
-        exit(-1);
         return;
       }
       memcpy(buffer, data.data(), data.size());
@@ -255,21 +268,18 @@ void Raop::BindCtrlAndTimePort() {
       send_pkt.send_time = NtpTime::Now();
       memset(buffer, 0, 32);
       send_pkt.Serialize(buffer);
-      data.resize(sizeof(buffer), '\0');
-      memcpy(data.data(), buffer, sizeof(buffer));
+      data.assign(reinterpret_cast<const char*>(buffer), sizeof(buffer));
       ret = time_server_.Write(remote_addr, data);
       if (ret != kOk) {
         if (should_stop_.load()) return;
         ABDebugLog("time_server_.Write failed, ret=%d", ret);
-        exit(-1);
         return;
       }
     }
-  }))->detach();
+  });
   ret = audio_server_.Bind();
   if (ret != kOk) {
     ABDebugLog("audio_server_.Bind failed, ret=%d", ret);
-    exit(-1);
   }
 }
 
@@ -289,12 +299,13 @@ void Raop::Setup() {
   std::string transport =
       "RTP/AVP/UDP;unicast;" + JoinKVStrOrdered(transport_params, "=", ";");
 
+  uint16_t seq = status_.seq_number.fetch_add(1);
   auto request =
       AirBeamCore::raop::RtspMsgBuilder<AirBeamCore::raop::RtspReqMessage>()
           .SetMethod("SETUP")
           .SetUri(uri)
           .AddHeader("Transport", transport)
-          .AddHeader("CSeq", std::to_string(status_.seq_number++))
+          .AddHeader("CSeq", std::to_string(seq))
           .AddHeader("User-Agent", "iTunes/7.6.2 (Windows; N;)")
           .AddHeader("Client-Instance", sci_)
           .Build();
@@ -302,7 +313,6 @@ void Raop::Setup() {
   ret = rtsp_client_.DoRequest(request, response);
   if (ret != kOk) {
     ABDebugLog("rtsp_client_.DoRequest failed, ret=%d", ret);
-    exit(-1);
     return;
   }
 
@@ -310,19 +320,16 @@ void Raop::Setup() {
   if (!absl::SimpleAtoi(transport_map["server_port"],
                         &remote_audio_addr_.port_)) {
     ABDebugLog("absl::SimpleAtoi(transport_map[\"server_port\"], ...) failed");
-    exit(-1);
     return;
   }
   if (!absl::SimpleAtoi(transport_map["control_port"],
                         &remote_ctrl_addr_.port_)) {
     ABDebugLog("absl::SimpleAtoi(transport_map[\"control_port\"], ...) failed");
-    exit(-1);
     return;
   }
   if (!absl::SimpleAtoi(transport_map["timing_port"],
                         &remote_time_addr_.port_)) {
     ABDebugLog("absl::SimpleAtoi(transport_map[\"timing_port\"], ...) failed");
-    exit(-1);
     return;
   }
 
@@ -332,7 +339,7 @@ void Raop::Setup() {
 }
 
 void Raop::Record() {
-  uint64_t start_seq = status_.seq_number++;
+  uint64_t start_seq = status_.seq_number.fetch_add(1);
   uint64_t start_ts = NtpTime::Now().IntoTimestamp(kSampleRate44100);
   std::string uri = fmt::format("rtsp://{}/{}", rtsp_ip_addr_, sid_);
   std::string range = "npt=0-";
@@ -357,20 +364,17 @@ void Raop::Record() {
   int ret = rtsp_client_.DoRequest(request, response);
   if (ret != kOk) {
     ABDebugLog("rtsp_client_.DoRequest failed, ret=%d", ret);
-    exit(-1);
     return;
   }
   response.GetHeader("Audio-Latency");
   if (!absl::SimpleAtoi(response.GetHeader("Audio-Latency"), &latency_)) {
     ABDebugLog(
         "absl::SimpleAtoi(response.GetHeader(\"Audio-Latency\"), ...) failed");
-    exit(-1);
-    return;
   }
 }
 
 void Raop::SyncStart() {
-  (new std::thread([this]() {
+  threads_.emplace_back([this]() {
     NetAddr ctrl_remote_addr;
     while (!should_stop_.load()) {
       std::string buffer;
@@ -378,36 +382,33 @@ void Raop::SyncStart() {
       if (ret != kOk) {
         if (should_stop_.load()) return;
         ABDebugLog("ctrl_server_.Read failed, ret=%d", ret);
-        exit(-1);
         return;
       }
       auto recv_pkt = RtpLostPacket::Deserialize(
           reinterpret_cast<uint8_t*>(buffer.data()), buffer.size());
     }
-  }))->detach();
-  (new std::thread([this]() {
+  });
+  threads_.emplace_back([this]() {
     while (!should_stop_.load()) {
       auto rsp = RtpSyncPacket::Build(status_.head_ts, kSampleRate44100,
                                       latency_, false);
       uint8_t buffer[sizeof(RtpSyncPacket)];
       rsp.Serialize(buffer);
-      std::string data;
-      data.resize(sizeof(RtpSyncPacket), '\0');
-      memcpy(data.data(), buffer, sizeof(RtpSyncPacket));
+      std::string data(reinterpret_cast<const char*>(buffer),
+                       sizeof(RtpSyncPacket));
       int ret = ctrl_server_.Write(remote_ctrl_addr_, data);
       if (ret != kOk) {
         if (should_stop_.load()) return;
         ABDebugLog("ctrl_server_.Write failed, ret=%d", ret);
-        exit(-1);
         return;
       }
       std::this_thread::sleep_for(std::chrono::seconds(1));
     }
-  }))->detach();
+  });
 }
 
 void Raop::KeepAlive() {
-  (new std::thread([this]() {
+  threads_.emplace_back([this]() {
     while (!should_stop_.load()) {
       std::this_thread::sleep_for(std::chrono::seconds(5));
       if (should_stop_.load()) return;
@@ -415,7 +416,8 @@ void Raop::KeepAlive() {
           AirBeamCore::raop::RtspMsgBuilder<AirBeamCore::raop::RtspReqMessage>()
               .SetMethod("OPTIONS")
               .SetUri("*")
-              .AddHeader("CSeq", std::to_string(status_.seq_number++))
+              .AddHeader("CSeq",
+                         std::to_string(status_.seq_number.fetch_add(1)))
               .AddHeader("User-Agent", "iTunes/7.6.2 (Windows; N;)")
               .AddHeader("Client-Instance", sci_)
               .AddHeader("Session", "1")
@@ -425,11 +427,10 @@ void Raop::KeepAlive() {
       if (ret != kOk) {
         if (should_stop_.load()) return;
         ABDebugLog("rtsp_client_.DoRequest failed, ret=%d", ret);
-        exit(-1);
         return;
       }
     }
-  }))->detach();
+  });
 }
 
 void Raop::FirstSendSync() {
@@ -440,15 +441,12 @@ void Raop::FirstSendSync() {
       RtpSyncPacket::Build(status_.head_ts, kSampleRate44100, latency_, true);
   uint8_t buffer[sizeof(RtpSyncPacket)];
   pkt.Serialize(buffer);
-  std::string data;
-  data.resize(sizeof(RtpSyncPacket), '\0');
-  memcpy(data.data(), buffer, sizeof(RtpSyncPacket));
+  std::string data(reinterpret_cast<const char*>(buffer),
+                   sizeof(RtpSyncPacket));
   int ret = ctrl_server_.Write(remote_ctrl_addr_, data);
   ABDebugLog("ctrl_server_.Write,len=%lu", data.size());
   if (ret != kOk) {
     ABDebugLog("ctrl_server_.Write failed, ret=%d", ret);
-    exit(-1);
-    return;
   }
 }
 }  // namespace raop
