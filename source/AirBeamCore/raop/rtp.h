@@ -28,6 +28,10 @@ struct NtpTime {
   void Serialize(uint8_t* data) const;
 
   uint64_t IntoTimestamp(uint64_t sample_rate) const;
+
+  static void SetDeterministicMode(bool enabled);
+  static void SetNextTimestamp(uint32_t seconds, uint32_t fraction);
+  static void RecordTimestamp(uint32_t seconds, uint32_t fraction);
 };
 
 struct RtpTimePacket {

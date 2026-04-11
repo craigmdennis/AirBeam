@@ -10,6 +10,12 @@ endif()
 set(ABSL_PROPAGATE_CXX_STD ON)
 CPMAddPackage("gh:abseil/abseil-cpp#20250512.0")
 CPMAddPackage("gh:fmtlib/fmt#7.1.3")
+CPMAddPackage(
+  NAME nlohmann_json
+  GIT_TAG v3.11.3
+  GITHUB_REPOSITORY nlohmann/json
+  OPTIONS "JSON_BuildTests OFF"
+)
 
 file(
   GLOB_RECURSE
@@ -35,6 +41,7 @@ macro(configure_airbeam_target target_name)
     fmt::fmt
     absl::strings
     absl::base
+    nlohmann_json::nlohmann_json
   )
 endmacro()
 

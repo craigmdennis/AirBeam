@@ -21,9 +21,19 @@
 #include "raop/codec.h"
 #include "raop/fifo.h"
 #include "raop/raop.h"
+#include "recording_observer.h"
+#include "replay_observer.h"
 
 ABSL_FLAG(std::string, audio_pcm, "", "Path to the audio PCM file.");
 ABSL_FLAG(std::string, log, "", "Log to this file. ");
+ABSL_FLAG(std::string, mode, "play",
+          "Mode: play, record, or replay. "
+          "play - normal operation, "
+          "record - record all traffic and environment to snapshot file, "
+          "replay - replay from snapshot file and verify.");
+ABSL_FLAG(std::string, snapshot, "",
+          "Path to the snapshot JSON file. Required for record and replay "
+          "modes.");
 
 using namespace AirBeamCore::raop;
 using namespace AirBeamCore::macos;
@@ -42,9 +52,7 @@ class FileLogSink : public absl::LogSink {
   explicit FileLogSink(const std::string& filename) {
     absl::AddLogSink(this);
 
-    // Open the log file
-    fd_ = open(filename.c_str(), O_WRONLY | O_TRUNC | O_CREAT | O_APPEND,
-               0744);  // open or create file for writing
+    fd_ = open(filename.c_str(), O_WRONLY | O_TRUNC | O_CREAT | O_APPEND, 0744);
     if (fd_ == -1) {
       std::cerr << "Failed to open log file: " << filename << std::endl;
     }
@@ -139,14 +147,16 @@ void TryChooseService(const std::vector<BonjourBrowse::ServiceInfo>& services,
 }
 
 void TryRaop(const BonjourBrowse::ServiceInfo& service,
-             const std::string& audio_pcm_path) {
+             const std::string& audio_pcm_path,
+             AirBeamCore::raop::RaopObserver* observer) {
   Raop raop(service.ip, service.port);
+  raop.SetObserver(observer);
   raop.Start();
   raop.SetVolume(30);
 
   LOG(INFO) << "Service Connected";
 
-  constexpr size_t kFiFOCapacity = 30 * 1024 * 1024;  // 30MB buffer
+  constexpr size_t kFiFOCapacity = 30 * 1024 * 1024;
 
   ConcurrentByteFIFO fifo(kFiFOCapacity);
   std::ifstream ifs(audio_pcm_path, std::ios::binary);
@@ -189,30 +199,119 @@ int main(int argc, char* argv[]) {
   absl::SetProgramUsageMessage("AirBeamDoctor");
   absl::ParseCommandLine(argc, argv);
 
-  // audio_pcm file should be raw, 16bit, signed-integer, stereo, 44100 sample
-  // rate, e.g.:
-  // brew install sox
-  // play -t raw -b 16 -e signed-integer -c 2 -r 44100 ./resources/audio.pcm
   std::string audio_pcm_path = absl::GetFlag(FLAGS_audio_pcm);
   std::string log_path = absl::GetFlag(FLAGS_log);
+  std::string mode = absl::GetFlag(FLAGS_mode);
+  std::string snapshot_path = absl::GetFlag(FLAGS_snapshot);
 
-  if (audio_pcm_path.empty() || log_path.empty()) {
-    LOG(INFO) << "Both --audio_pcm and --log must be specified." << std::endl;
+  if (log_path.empty()) {
+    LOG(INFO) << "--log must be specified." << std::endl;
+    return 1;
+  }
+
+  if ((mode == "record" || mode == "replay") && snapshot_path.empty()) {
+    LOG(INFO) << "--snapshot must be specified for record and replay modes."
+              << std::endl;
+    return 1;
+  }
+
+  if (mode == "record" && audio_pcm_path.empty()) {
+    LOG(INFO) << "--audio_pcm must be specified for record mode." << std::endl;
     return 1;
   }
 
   absl::InitializeLog();
   FileLogSink file_sink(log_path);
 
-  LOG(INFO) << "Begin Doctor";
+  LOG(INFO) << "Begin Doctor, mode=" << mode;
 
-  int ret = 0;
+  AirBeamCore::raop::RaopObserver* observer = nullptr;
+  AirBeamDoctor::RecordingObserver* recording_observer = nullptr;
+  AirBeamDoctor::ReplayObserver* replay_observer = nullptr;
+
+  if (mode == "record") {
+    recording_observer = &AirBeamDoctor::RecordingObserver::GetInstance();
+    recording_observer->SetOutputPath(snapshot_path);
+    recording_observer->SetAudioPcmPath(audio_pcm_path);
+    observer = recording_observer;
+  } else if (mode == "replay") {
+    replay_observer = &AirBeamDoctor::ReplayObserver::GetInstance();
+    if (!replay_observer->LoadFromFile(snapshot_path)) {
+      LOG(ERROR) << "Failed to load snapshot file: " << snapshot_path;
+      return 1;
+    }
+    observer = replay_observer;
+  }
+
+  if (mode == "replay") {
+    if (!audio_pcm_path.empty()) {
+      std::ifstream ifs(audio_pcm_path, std::ios::binary);
+      if (!ifs.is_open()) {
+        LOG(ERROR) << "Failed to open audio file: " << audio_pcm_path;
+        return 1;
+      }
+
+      AirBeamCore::raop::Raop raop("0.0.0.0", 0);
+      raop.SetObserver(observer);
+      raop.Start();
+
+      constexpr size_t kFiFOCapacity = 30 * 1024 * 1024;
+      AirBeamCore::raop::ConcurrentByteFIFO fifo(kFiFOCapacity);
+
+      std::atomic<bool> write_done = false;
+      std::thread producer([&]() {
+        char chunk[1024];
+        while (ifs.read(chunk, sizeof(chunk)) || ifs.gcount() > 0) {
+          fifo.Write(reinterpret_cast<uint8_t*>(chunk), ifs.gcount());
+        }
+        ifs.close();
+        write_done.store(true);
+      });
+      producer.detach();
+
+      AirBeamCore::raop::RtpAudioPacketChunk chunk, encoded;
+      while (!write_done.load() || !fifo.Empty()) {
+        size_t size = fifo.Read(chunk.data_, sizeof(chunk.data_),
+                                std::chrono::milliseconds(100));
+        chunk.len_ = size;
+        AirBeamCore::raop::PCMCodec::Encode(chunk, encoded);
+        encoded.len_ = chunk.len_;
+        raop.AcceptFrame();
+        raop.SendChunk(encoded);
+      }
+
+      LOG(INFO) << "Replay finished.";
+      LOG(INFO) << "RTSP exchanges verified: "
+                << replay_observer->GetCurrentRtspIndex() << "/"
+                << replay_observer->GetRtspExchangeCount();
+      LOG(INFO) << "RTP packets verified: "
+                << replay_observer->GetCurrentRtpIndex() << "/"
+                << replay_observer->GetRtpPacketCount();
+    } else {
+      LOG(INFO) << "Replay mode without audio file - skipping audio replay.";
+    }
+    return 0;
+  }
+
+  if (audio_pcm_path.empty()) {
+    LOG(INFO) << "--audio_pcm must be specified." << std::endl;
+    return 1;
+  }
+
   std::vector<BonjourBrowse::ServiceInfo> found_services;
   BonjourBrowse::ServiceInfo chosen_service;
 
   TryBonjourBrowse(found_services);
   TryChooseService(found_services, chosen_service);
-  TryRaop(chosen_service, audio_pcm_path);
+  TryRaop(chosen_service, audio_pcm_path, observer);
+
+  if (mode == "record" && recording_observer) {
+    if (!recording_observer->SaveToFile()) {
+      LOG(ERROR) << "Failed to save snapshot file: " << snapshot_path;
+      return 1;
+    }
+    LOG(INFO) << "Snapshot saved to: " << snapshot_path;
+  }
 
   return 0;
 }

@@ -10,6 +10,7 @@
 
 #include "helper/network.h"
 #include "helper/random.h"
+#include "raop/raop_observer.h"
 #include "raop/rtp.h"
 #include "raop/rtsp_client.h"
 
@@ -28,8 +29,15 @@ class Raop {
   Raop(const std::string rtsp_ip_addr, uint32_t rtsp_port)
       : rtsp_ip_addr_(rtsp_ip_addr), rtsp_port_(rtsp_port) {}
 
+  ~Raop() { Stop(); }
+
+  void SetObserver(RaopObserver* observer) { observer_ = observer; }
+  RaopObserver* GetObserver() const { return observer_; }
+
  private:
   raop::RTSPClient rtsp_client_;
+
+  RaopObserver* observer_ = nullptr;
 
   helper::UDPServer ctrl_server_;
   helper::UDPServer time_server_;
@@ -51,12 +59,14 @@ class Raop {
   RaopStatus status_;
 
   bool is_started_ = false;
+  std::atomic<bool> should_stop_{false};
 
   const std::string rtsp_ip_addr_;
   const uint32_t rtsp_port_;
 
  public:
   void Start();
+  void Stop();
   void AcceptFrame();
   void SendChunk(const RtpAudioPacketChunk& chunk);
   void SetVolume(uint8_t volume);

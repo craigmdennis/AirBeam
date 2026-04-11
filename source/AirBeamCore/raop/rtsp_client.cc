@@ -16,6 +16,11 @@ int RTSPClient::DoRequest(const RtspReqMessage& request,
   std::lock_guard guard(mtx_);
   ABDebugLog("RTSPClient::DoRequestBegin\n%s", request.ToString().c_str());
 
+  if (observer_ && observer_->OnBeforeRtspExchange(request, response)) {
+    ABDebugLog("RTSPClient::DoRequest - observer handled, skipping network");
+    return helper::kOk;
+  }
+
   int ret = helper::TCPClient::Write(request.ToString());
   if (ret < 0) {
     return ret;
@@ -29,6 +34,10 @@ int RTSPClient::DoRequest(const RtspReqMessage& request,
   auto response_msg = RtspMessage::Parse(buffer);
   response = *static_cast<RtspRespMessage*>(&response_msg);
   ABDebugLog("RTSPClient::DoRequestEnd\n%s", response.ToString().c_str());
+
+  if (observer_) {
+    observer_->OnAfterRtspExchange(request, response);
+  }
 
   return helper::kOk;
 }

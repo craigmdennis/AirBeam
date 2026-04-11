@@ -2,7 +2,9 @@
 
 #pragma once
 
+#include <atomic>
 #include <cstdint>
+#include <mutex>
 #include <string>
 
 namespace AirBeamCore {
@@ -16,6 +18,17 @@ class RandomGenerator {
   uint64_t GenU64();
   const std::string GenNumStr(int length);
   const std::string GenHexStr(int length);
+
+  void SetDeterministicValues(const std::string& sid, const std::string& sci,
+                              uint64_t ssrc, uint16_t seq_number);
+
+ private:
+  std::string deterministic_sid_;
+  std::string deterministic_sci_;
+  uint64_t deterministic_ssrc_ = 0;
+  uint16_t deterministic_seq_number_ = 0;
+  std::atomic<bool> use_deterministic_{false};
+  std::mutex mtx_;
 };
 }  // namespace helper
 }  // namespace AirBeamCore

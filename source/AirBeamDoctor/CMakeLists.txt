@@ -18,6 +18,12 @@ target_include_directories(
 
 set(ABSL_PROPAGATE_CXX_STD ON)
 CPMAddPackage("gh:abseil/abseil-cpp#20250512.0")
+CPMAddPackage(
+  NAME nlohmann_json
+  GIT_TAG v3.11.3
+  GITHUB_REPOSITORY nlohmann/json
+  OPTIONS "JSON_BuildTests OFF"
+)
 
 target_link_libraries(
   ${AIRBEAM_DOCTOR_TARGET}
@@ -27,6 +33,7 @@ target_link_libraries(
   absl::log
   absl::log_initialize
   absl::strings
+  nlohmann_json::nlohmann_json
 
   AirBeamCore_DEBUG
 )

@@ -4,8 +4,10 @@
 
 #include <sys/types.h>
 
+#include <atomic>
 #include <chrono>
 #include <cstdint>
+#include <mutex>
 #include <string>
 
 #include "constants.h"
@@ -13,6 +15,27 @@
 
 namespace AirBeamCore {
 namespace raop {
+
+static std::atomic<bool> g_deterministic_mode{false};
+static uint32_t g_next_seconds = 0;
+static uint32_t g_next_fraction = 0;
+static std::mutex g_ntp_mutex;
+
+void NtpTime::SetDeterministicMode(bool enabled) {
+  g_deterministic_mode.store(enabled, std::memory_order_release);
+}
+
+void NtpTime::SetNextTimestamp(uint32_t seconds, uint32_t fraction) {
+  std::lock_guard<std::mutex> lock(g_ntp_mutex);
+  g_next_seconds = seconds;
+  g_next_fraction = fraction;
+}
+
+void NtpTime::RecordTimestamp(uint32_t seconds, uint32_t fraction) {
+  std::lock_guard<std::mutex> lock(g_ntp_mutex);
+  // This will be called by recorder
+}
+
 #ifdef SIMD_ARM
 #include <arm_neon.h>
 
@@ -100,6 +123,14 @@ void NtpTime::Serialize(uint8_t* data) const {
 }
 
 NtpTime NtpTime::Now() {
+  if (g_deterministic_mode.load(std::memory_order_acquire)) {
+    std::lock_guard<std::mutex> lock(g_ntp_mutex);
+    NtpTime result;
+    result.seconds = g_next_seconds;
+    result.fraction = g_next_fraction;
+    return result;
+  }
+
   using namespace std::chrono;
   auto unix_time = std::chrono::system_clock::now().time_since_epoch();
   auto seconds_since_epoch =

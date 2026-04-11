@@ -28,6 +28,9 @@ class RtspMessage {
   const std::string& GetStartLine() const { return start_line_; }
   std::string GetHeader(const std::string& key);
   const std::string& GetBody() const { return body_; }
+  const std::vector<std::tuple<std::string, std::string>>& GetHeaders() const {
+    return headers_;
+  }
 
  protected:
   std::string start_line_;
