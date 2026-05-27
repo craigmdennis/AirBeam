@@ -5,27 +5,63 @@
 #include <Foundation/Foundation.h>
 #import <Security/Authorization.h>
 
+#include <string>
+#include <vector>
+
 static NSString *const kAirBeamASPPath = @"/Library/Audio/Plug-Ins/HAL/AirBeamASP.driver";
 static NSString *const kAirBeamInstallStatusChangedNotification =
     @"AirBeamInstallStatusChangedNotification";
 
-// Run a tool with explicit args (no shell) under existing admin auth.
-// Returns 0 on success, non-zero exit / spawn-error otherwise.
+// Run a tool under existing admin auth and return its actual exit code.
+//
+// AuthorizationExecuteWithPrivileges only reports whether the tool *launched*
+// — it does not surface the tool's exit status. The documented workaround is
+// to wrap the tool in /bin/sh and have the wrapper print the exit code; we
+// then parse it from the returned pipe. The shell string is a constant and
+// all user-controllable values (paths) pass through argv positions, so no
+// shell-injection vector is introduced.
+//
+// Returns:
+//   0           — tool ran and exited 0
+//   tool's $?   — tool ran and exited non-zero
+//   -1          — could not parse exit marker (tool likely killed)
+//   OSStatus    — AEWP spawn failed (positive non-zero)
 static int RunPrivilegedTool(AuthorizationRef authRef, const char *toolPath,
                              const char *const *args) {
+  std::vector<const char *> shArgs;
+  shArgs.push_back("-c");
+  shArgs.push_back("\"$@\"; printf 'AB_EXIT=%d\\n' \"$?\"");
+  shArgs.push_back("airbeam-wrapper");  // becomes $0
+  shArgs.push_back(toolPath);           // becomes $1, runs as "$@"
+  for (size_t i = 0; args[i] != NULL; ++i) shArgs.push_back(args[i]);
+  shArgs.push_back(NULL);
+
   FILE *pipe = NULL;
   OSStatus status = AuthorizationExecuteWithPrivileges(
-      authRef, toolPath, kAuthorizationFlagDefaults, (char *const *)args, &pipe);
+      authRef, "/bin/sh", kAuthorizationFlagDefaults,
+      (char *const *)shArgs.data(), &pipe);
   if (status != errAuthorizationSuccess) {
     return (int)status;
   }
+
+  std::string output;
   if (pipe) {
-    char buf[256];
-    while (fread(buf, 1, sizeof(buf), pipe) > 0) {
+    char buf[1024];
+    size_t n;
+    while ((n = fread(buf, 1, sizeof(buf), pipe)) > 0) {
+      output.append(buf, n);
     }
     fclose(pipe);
   }
-  return 0;
+
+  // The marker is the last "AB_EXIT=N\n" line — using rfind defends against
+  // a tool that happens to print "AB_EXIT=" in its own output.
+  size_t pos = output.rfind("AB_EXIT=");
+  if (pos == std::string::npos) {
+    NSLog(@"RunPrivilegedTool: no AB_EXIT marker. Output: %s", output.c_str());
+    return -1;
+  }
+  return atoi(output.c_str() + pos + 8);
 }
 
 @implementation InstallViewController
