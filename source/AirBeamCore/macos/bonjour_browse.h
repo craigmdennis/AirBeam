@@ -26,6 +26,10 @@ class BonjourBrowse {
     std::string fullname;
     std::string ip;
     uint16_t port;
+    // TXT record key/value pairs from DNS-SD. Values are stored as-is (raw
+    // bytes interpreted as a std::string). For HomePods, expected keys
+    // include "am" (model, e.g. "AudioAccessory5,1"). Some receivers omit
+    // the TXT record entirely, in which case this map is empty.
     std::map<std::string, std::string> txt;
     bool operator==(const ServiceInfo& other) const;
   };

@@ -9,8 +9,10 @@
 namespace AirBeamCore {
 namespace macos {
 bool BonjourBrowse::ServiceInfo::operator==(const ServiceInfo& other) const {
+  // std::map::operator== compares size and then element-by-element using each
+  // key/value's operator==. Two empty maps compare equal.
   return name == other.name && fullname == other.fullname && ip == other.ip &&
-         port == other.port;
+         port == other.port && txt == other.txt;
 }
 
 BonjourBrowse::BonjourBrowse() : browseRef_(nullptr), running_(false) {}
@@ -103,18 +105,25 @@ bool BonjourBrowse::ProcessUntilCallback(DNSServiceRef ref,
 
 std::map<std::string, std::string> BonjourBrowse::ParseTxt(
     uint16_t txtLen, const unsigned char* txtRecord) {
+  // Parse via Apple's dns_sd helpers (RFC 6763 §6) rather than walking the
+  // length-prefixed wire format by hand. Keys are ASCII and case-sensitive
+  // by convention; values are arbitrary bytes stored verbatim. An empty or
+  // missing record yields an empty map.
   std::map<std::string, std::string> out;
-  uint16_t i = 0;
-  while (i < txtLen) {
-    uint8_t entry_len = txtRecord[i++];
-    if (entry_len == 0 || i + entry_len > txtLen) break;
-    std::string entry(reinterpret_cast<const char*>(&txtRecord[i]), entry_len);
-    i += entry_len;
-    auto eq = entry.find('=');
-    if (eq == std::string::npos) {
-      out[entry] = "";
-    } else {
-      out[entry.substr(0, eq)] = entry.substr(eq + 1);
+  if (!txtRecord || txtLen == 0) return out;
+  uint16_t count = TXTRecordGetCount(txtLen, txtRecord);
+  for (uint16_t i = 0; i < count; ++i) {
+    char keyBuf[256] = {0};
+    uint8_t valueLen = 0;
+    const void* valuePtr = nullptr;
+    if (TXTRecordGetItemAtIndex(txtLen, txtRecord, i, sizeof(keyBuf), keyBuf,
+                                &valueLen, &valuePtr) ==
+        kDNSServiceErr_NoError) {
+      std::string value;
+      if (valuePtr && valueLen > 0) {
+        value.assign(static_cast<const char*>(valuePtr), valueLen);
+      }
+      out[keyBuf] = std::move(value);
     }
   }
   return out;

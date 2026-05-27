@@ -180,6 +180,25 @@ class DriverHelper {
       ABDebugLog("service online %s %s %s %lu", service_info.fullname.c_str(),
                  service_info.name.c_str(), service_info.ip.c_str(),
                  service_info.port);
+
+      // Filter out non-HomePod RAOP receivers (Apple TVs, AirPort Expresses,
+      // third-party RAOP devices). HomePods advertise the model via the TXT
+      // record's "am" entry — e.g. "AudioAccessory1,1" or "AudioAccessory5,1".
+      // Comparison is case-sensitive (DNS-SD TXT values are stored verbatim;
+      // Apple uses the documented "AudioAccessory" prefix). Receivers with no
+      // "am" field at all are also excluded.
+      auto am_it = service_info.txt.find("am");
+      const std::string kHomePodModelPrefix = "AudioAccessory";
+      if (am_it == service_info.txt.end() ||
+          am_it->second.compare(0, kHomePodModelPrefix.size(),
+                                kHomePodModelPrefix) != 0) {
+        ABDebugLog("Ignoring non-HomePod RAOP service: %s am=%s",
+                   service_info.fullname.c_str(),
+                   am_it == service_info.txt.end() ? "(missing)"
+                                                   : am_it->second.c_str());
+        return;
+      }
+
       auto it = devices_mapping_.find(service_info.fullname);
       if (it != devices_mapping_.end()) {
         if (it->second.service_info_ == service_info) {
@@ -223,7 +242,13 @@ class DriverHelper {
   }
 
   void RemoveDevice(const BonjourBrowse::ServiceInfo& service_info) {
+    // Silent no-op if the service was never registered — e.g. a non-HomePod
+    // RAOP receiver filtered at AddDevice time goes offline, or an offline
+    // event arrives without a prior online event.
     auto it = devices_mapping_.find(service_info.fullname);
+    if (it == devices_mapping_.end()) {
+      return;
+    }
     plugin_->RemoveDevice(it->second.device_);
     devices_mapping_.erase(it);
   }
