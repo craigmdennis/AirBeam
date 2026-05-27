@@ -145,9 +145,11 @@ void DNSSD_API BonjourBrowse::BrowseCallback(
       service_info.name = serviceName;
       // BrowseCallback gives the instance name only; the offline path needs
       // the full DNS-SD name so callers can match the entry they were given
-      // at online time.
+      // at online time. Online events come from DNSServiceResolve, whose
+      // `fullname` is already DNS-SD-escaped — must escape here too or
+      // HomePods with '.' or '\' in their name will never match on offline.
       service_info.fullname =
-          std::string(serviceName) + "." + regtype + replyDomain;
+          escapeDnsSdInstance(serviceName) + "." + regtype + replyDomain;
       service_info.ip = "";
       service_info.port = 0;
       self->callback_(EventType::kServiceOffline, service_info);
@@ -223,6 +225,15 @@ std::string BonjourBrowse::extractShortName(const std::string& fullname) {
     return fullname.substr(0, pos);
   }
   return fullname;
+}
+
+std::string BonjourBrowse::escapeDnsSdInstance(const char* name) {
+  std::string out;
+  for (const char* p = name; *p; ++p) {
+    if (*p == '.' || *p == '\\') out.push_back('\\');
+    out.push_back(*p);
+  }
+  return out;
 }
 }  // namespace macos
 }  // namespace AirBeamCore

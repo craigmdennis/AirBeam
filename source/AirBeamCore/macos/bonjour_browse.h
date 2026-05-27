@@ -81,6 +81,9 @@ class BonjourBrowse {
       DNSServiceErrorType errorCode, const char* hostname,
       const struct sockaddr* address, uint32_t ttl, void* context);
   static std::string extractShortName(const std::string& fullname);
+  // RFC 6763 §4.3: instance names embedded in a fullname must escape '.'
+  // and '\\' with a backslash so DNS-SD label boundaries stay unambiguous.
+  static std::string escapeDnsSdInstance(const char* name);
 };
 }  // namespace macos
 }  // namespace AirBeamCore
