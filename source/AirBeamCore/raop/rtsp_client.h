@@ -4,6 +4,7 @@
 
 #include <mutex>
 
+#include "helper/errcode.h"
 #include "helper/network.h"
 #include "rtsp.h"
 
@@ -11,7 +12,8 @@ namespace AirBeamCore {
 namespace raop {
 class RTSPClient : public helper::TCPClient {
  public:
-  int DoRequest(const RtspReqMessage& request, RtspRespMessage& response);
+  helper::ErrCode DoRequest(const RtspReqMessage& request,
+                            RtspRespMessage& response);
 
  private:
   std::mutex mtx_;

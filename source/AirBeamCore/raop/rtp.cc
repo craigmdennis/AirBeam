@@ -109,7 +109,7 @@ NtpTime NtpTime::Now() {
       1'000'000;
 
   return NtpTime{
-      static_cast<uint32_t>(seconds_since_epoch + 0x83AA7E80),
+      static_cast<uint32_t>(seconds_since_epoch + kNtpUnixEpochOffsetSec),
       static_cast<uint32_t>((static_cast<uint64_t>(micros_since_epoch) << 32) /
                             1'000'000)};
 }

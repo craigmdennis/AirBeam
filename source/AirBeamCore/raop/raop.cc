@@ -72,8 +72,16 @@ void Raop::Stop() {
   if (stop_requested_.exchange(true)) return;
   is_started_.store(false);
 
-  // Closing the sockets unblocks any thread currently blocked in
-  // recvfrom/send; the worker loops then observe stop_requested_ and exit.
+  // Shutdown(SHUT_RDWR) wakes any thread blocked in recvfrom/send without
+  // freeing the fd. We then Close() to release it. Doing Close() alone leaves
+  // a race: between close() and the reader noticing, the kernel can reuse the
+  // fd number for an unrelated open() in the same process, and the worker
+  // would then read from the wrong fd.
+  ctrl_server_.Shutdown();
+  time_server_.Shutdown();
+  audio_server_.Shutdown();
+  rtsp_client_.Shutdown();
+
   ctrl_server_.Close();
   time_server_.Close();
   audio_server_.Close();
@@ -151,10 +159,10 @@ ErrCode Raop::SetVolume(uint8_t volume_percent) {
           .SetBody(body)
           .Build();
   RtspRespMessage response;
-  int ret = rtsp_client_.DoRequest(request, response);
+  ErrCode ret = rtsp_client_.DoRequest(request, response);
   if (ret != kOk) {
     ABDebugLog("rtsp_client_.DoRequest failed, ret=%d", ret);
-    return static_cast<ErrCode>(ret);
+    return ret;
   }
   return kOk;
 }
@@ -193,10 +201,10 @@ ErrCode Raop::Announce() {
           .SetBody(sdp)
           .Build();
   RtspRespMessage response;
-  int ret = rtsp_client_.DoRequest(request, response);
+  ErrCode ret = rtsp_client_.DoRequest(request, response);
   if (ret != kOk) {
     ABDebugLog("rtsp_client_.DoRequest failed, ret=%d", ret);
-    return static_cast<ErrCode>(ret);
+    return ret;
   }
   return kOk;
 }
@@ -279,10 +287,10 @@ ErrCode Raop::Setup() {
           .AddHeader("Client-Instance", sci_)
           .Build();
   RtspRespMessage response;
-  int ret = rtsp_client_.DoRequest(request, response);
+  ErrCode ret = rtsp_client_.DoRequest(request, response);
   if (ret != kOk) {
     ABDebugLog("rtsp_client_.DoRequest failed, ret=%d", ret);
-    return static_cast<ErrCode>(ret);
+    return ret;
   }
 
   auto transport_map = ParseKVStr(response.GetHeader("Transport"), "=", ";");
@@ -331,10 +339,10 @@ ErrCode Raop::Record() {
           .Build();
 
   RtspRespMessage response;
-  int ret = rtsp_client_.DoRequest(request, response);
+  ErrCode ret = rtsp_client_.DoRequest(request, response);
   if (ret != kOk) {
     ABDebugLog("rtsp_client_.DoRequest failed, ret=%d", ret);
-    return static_cast<ErrCode>(ret);
+    return ret;
   }
   if (!absl::SimpleAtoi(response.GetHeader("Audio-Latency"), &latency_)) {
     ABDebugLog(
@@ -402,7 +410,7 @@ void Raop::KeepAliveLoop() {
             .AddHeader("Session", "1")
             .Build();
     RtspRespMessage response;
-    int ret = rtsp_client_.DoRequest(request, response);
+    ErrCode ret = rtsp_client_.DoRequest(request, response);
     if (ret != kOk) {
       if (stop_requested_.load()) return;
       ABDebugLog("rtsp_client_.DoRequest failed, ret=%d", ret);

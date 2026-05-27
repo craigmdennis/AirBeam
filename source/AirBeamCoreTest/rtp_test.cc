@@ -46,7 +46,11 @@ TEST(NtpTimeTest, FromAndIntoTimestamp_FractionalSample) {
   uint64_t ts = sr * 10 + 1;
   NtpTime ntp = NtpTime::FromTimestamp(ts, sr);
   EXPECT_EQ(ntp.seconds, 10u);
-  EXPECT_NE(ntp.fraction, 0u);
+  // Pin the exact fraction. (remainder << 32) / sample_rate with remainder=1
+  // and sr=44100 is (1ULL << 32) / 44100 = 97391 (integer division). A prior
+  // regression used `ts / sr` integer math, which yields fraction = 10 — that
+  // also satisfied `!= 0`, so the looser assertion would not have caught it.
+  EXPECT_EQ(ntp.fraction, 97391u);
   EXPECT_NEAR(ntp.IntoTimestamp(sr), ts, 1);
 }
 
@@ -123,6 +127,17 @@ TEST(RtpSyncPacketTest, ToString) {
   RtpSyncPacket pkt = RtpSyncPacket::Build(44100, 44100, 1000, false);
   std::string s = pkt.ToString();
   EXPECT_NE(s.find("rtp_timestamp"), std::string::npos);
+}
+
+// A prior regression in NtpTime::FromTimestamp shipped a garbage curr_time
+// (seconds == 0) in every RtpSyncPacket. A nonzero timestamp must produce a
+// nonzero seconds field — this single assertion would have caught it instantly.
+TEST(RtpSyncPacketTest, CurrTimeNonZeroForNonZeroTimestamp) {
+  uint64_t sr = 44100;
+  uint64_t ts = sr * 10;  // exactly 10 seconds worth of samples
+  RtpSyncPacket pkt = RtpSyncPacket::Build(ts, sr, 1000, false);
+  EXPECT_NE(pkt.curr_time.seconds, 0u);
+  EXPECT_EQ(pkt.curr_time.seconds, 10u);
 }
 
 TEST(RtpAudioPacketTest, Serialize) {

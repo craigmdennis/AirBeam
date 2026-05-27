@@ -67,6 +67,13 @@ ErrCode TCPClient::Read(std::string& data) {
   return kOk;
 }
 
+void TCPClient::Shutdown() {
+  if (sockfd_ < 0) return;
+  // SHUT_RDWR wakes any blocked recv/send on this socket. The fd remains
+  // valid until Close(); callers must still Close() after.
+  shutdown(sockfd_, SHUT_RDWR);
+}
+
 void TCPClient::Close() {
   if (sockfd_ != -1) {
     close(sockfd_);
@@ -127,6 +134,13 @@ ErrCode UDPServer::Read(NetAddr& remote_addr, std::string& data) {
   remote_addr.ip_ = ipbuf;
   remote_addr.port_ = ntohs(src.sin_port);
   return kOk;
+}
+
+void UDPServer::Shutdown() {
+  if (sockfd_ < 0) return;
+  // SHUT_RDWR wakes any thread blocked in recvfrom(). The fd remains valid
+  // until Close(); callers must still Close() after.
+  shutdown(sockfd_, SHUT_RDWR);
 }
 
 void UDPServer::Close() {
