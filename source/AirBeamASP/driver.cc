@@ -81,14 +81,16 @@ class RaopHandler : public aspl::ControlRequestHandler,
   }
 
  private:
-  // volume_observer_ must be declared above raop_ so it destructs FIRST.
-  // Its volume-change callback captures `this` and calls raop_->SetVolume;
-  // if the observer outlived raop_ (the prior public-member ordering),
-  // a callback firing during destruction would touch a half-destroyed Raop.
-  std::unique_ptr<VolumeObserver> volume_observer_ = nullptr;
   std::shared_ptr<Raop> raop_;
   ConcurrentByteFIFO fifo_;
   aspl::Device& device_;
+  // Declared AFTER raop_ so it destructs FIRST (C++ destroys members in
+  // reverse declaration order). Its volume-change callback captures `this`
+  // and calls raop_->SetVolume — if the observer outlived raop_, a callback
+  // firing during teardown would touch a half-destroyed Raop. The explicit
+  // resets in StopWorkers are belt-and-braces against the race where the
+  // init thread creates the observer between Stop's first reset and join.
+  std::unique_ptr<VolumeObserver> volume_observer_ = nullptr;
 
   std::atomic<bool> stop_{false};
   std::thread consumer_thread_;
@@ -158,10 +160,8 @@ class RaopHandler : public aspl::ControlRequestHandler,
 
   void StopWorkers() {
     if (stop_.exchange(true)) return;
-    // Reset the observer FIRST so any in-flight volume callback that
-    // captured `this` cannot reach raop_ after we tear it down. Defense
-    // in depth — the new declaration order also guarantees this ordering
-    // at destruction time.
+    // First reset: stops any currently-registered listener from invoking the
+    // callback into raop_ from a CoreAudio thread while we tear down.
     volume_observer_.reset();
     fifo_.Stop();
     raop_->Stop();
@@ -169,6 +169,12 @@ class RaopHandler : public aspl::ControlRequestHandler,
     stop_cv_.notify_all();
     if (consumer_thread_.joinable()) consumer_thread_.join();
     if (volume_init_thread_.joinable()) volume_init_thread_.join();
+    // Second reset closes the race window: volume_init may have read
+    // stop_==false, then we set stop_=true and reset (no-op, still nullptr),
+    // then volume_init created the observer just before its loop exited.
+    // The first reset never saw it. Now that the thread is joined, this
+    // reset definitely runs after any possible assignment.
+    volume_observer_.reset();
     // Surface accumulated audio drops in syslog so an operator inspecting a
     // device-disconnect can tell whether bytes were lost on the producer side.
     ABDebugLog("RaopHandler stopped, fifo drop bytes=%llu",
