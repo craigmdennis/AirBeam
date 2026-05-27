@@ -31,20 +31,36 @@ using namespace helper;
 Raop::~Raop() { Stop(); }
 
 ErrCode Raop::Start() {
+  // Reset the stop latch so a fresh Start() after a prior Stop() works.
+  // Without this, Stop's atomic exchange would permanently short-circuit
+  // and future workers would never be joined.
+  stop_requested_.store(false);
+
   ErrCode ret = rtsp_client_.Connect(rtsp_ip_addr_, rtsp_port_);
   if (ret != kOk) {
     ABDebugLog("rtsp_client_.Connect failed, ret=%d", ret);
     return ret;
   }
 
-  if ((ret = GenerateID()) != kOk) return ret;
-  if ((ret = Announce()) != kOk) return ret;
-  if ((ret = BindCtrlAndTimePort()) != kOk) return ret;
-  if ((ret = Setup()) != kOk) return ret;
-  if ((ret = Record()) != kOk) return ret;
-  if ((ret = SyncStart()) != kOk) return ret;
-  if ((ret = KeepAlive()) != kOk) return ret;
-  if ((ret = FirstSendSync()) != kOk) return ret;
+  // BindCtrlAndTimePort spawns TimeServerLoop and binds three UDP sockets.
+  // Any failure past that point must Stop() before returning, otherwise
+  // the time-server thread keeps blocking on a fd that the next Start()
+  // will Close()-and-rebind, racing the live reader.
+  auto fail = [this](ErrCode code, const char* step) {
+    ABDebugLog("Raop::Start failed at %s, ret=%d", step, code);
+    Stop();
+    return code;
+  };
+
+  if ((ret = GenerateID()) != kOk) return fail(ret, "GenerateID");
+  if ((ret = Announce()) != kOk) return fail(ret, "Announce");
+  if ((ret = BindCtrlAndTimePort()) != kOk)
+    return fail(ret, "BindCtrlAndTimePort");
+  if ((ret = Setup()) != kOk) return fail(ret, "Setup");
+  if ((ret = Record()) != kOk) return fail(ret, "Record");
+  if ((ret = SyncStart()) != kOk) return fail(ret, "SyncStart");
+  if ((ret = KeepAlive()) != kOk) return fail(ret, "KeepAlive");
+  if ((ret = FirstSendSync()) != kOk) return fail(ret, "FirstSendSync");
 
   ssrc_ =
       static_cast<uint32_t>(helper::RandomGenerator::GetInstance().GenU64());
