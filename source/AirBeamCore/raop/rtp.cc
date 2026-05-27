@@ -115,19 +115,17 @@ NtpTime NtpTime::Now() {
 }
 
 uint64_t NtpTime::IntoTimestamp(uint64_t sample_rate) const {
-  uint64_t ntp =
-      (static_cast<uint64_t>(seconds) << 32) | static_cast<uint64_t>(fraction);
-
-  return ((ntp >> 16) * sample_rate) >> 16;
+  uint64_t whole_samples = static_cast<uint64_t>(seconds) * sample_rate;
+  uint64_t frac_samples =
+      (static_cast<uint64_t>(fraction) * sample_rate) >> 32;
+  return whole_samples + frac_samples;
 }
 
 NtpTime NtpTime::FromTimestamp(uint64_t ts, uint64_t sample_rate) {
-  uint64_t ntp = (ts << 16) / (sample_rate << 16);
   NtpTime result;
-
-  result.seconds = static_cast<uint32_t>((ntp >> 32));
-  result.fraction = static_cast<uint32_t>(ntp & 0xffffffff);
-
+  result.seconds = static_cast<uint32_t>(ts / sample_rate);
+  uint64_t remainder = ts % sample_rate;
+  result.fraction = static_cast<uint32_t>((remainder << 32) / sample_rate);
   return result;
 }
 

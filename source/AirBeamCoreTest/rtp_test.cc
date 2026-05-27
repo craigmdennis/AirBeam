@@ -32,14 +32,32 @@ TEST(NtpTimeTest, NowAndToString) {
   EXPECT_FALSE(s.empty());
 }
 
-// TODO(cattchen) fix test
-// TEST(NtpTimeTest, FromAndIntoTimestamp) {
-//   uint64_t ts = 44100 * 10;
-//   uint64_t sr = 44100;
-//   NtpTime ntp = NtpTime::FromTimestamp(ts, sr);
-//   uint64_t ts2 = ntp.IntoTimestamp(sr);
-//   EXPECT_NEAR(ts, ts2, 2);
-// }
+TEST(NtpTimeTest, FromAndIntoTimestamp_AlignedSeconds) {
+  uint64_t sr = 44100;
+  uint64_t ts = sr * 10;
+  NtpTime ntp = NtpTime::FromTimestamp(ts, sr);
+  EXPECT_EQ(ntp.seconds, 10u);
+  EXPECT_EQ(ntp.fraction, 0u);
+  EXPECT_EQ(ntp.IntoTimestamp(sr), ts);
+}
+
+TEST(NtpTimeTest, FromAndIntoTimestamp_FractionalSample) {
+  uint64_t sr = 44100;
+  uint64_t ts = sr * 10 + 1;
+  NtpTime ntp = NtpTime::FromTimestamp(ts, sr);
+  EXPECT_EQ(ntp.seconds, 10u);
+  EXPECT_NE(ntp.fraction, 0u);
+  EXPECT_NEAR(ntp.IntoTimestamp(sr), ts, 1);
+}
+
+TEST(NtpTimeTest, FromAndIntoTimestamp_LargeTimestamp) {
+  uint64_t sr = 44100;
+  uint64_t ts = sr * 3600;
+  NtpTime ntp = NtpTime::FromTimestamp(ts, sr);
+  EXPECT_EQ(ntp.seconds, 3600u);
+  EXPECT_EQ(ntp.fraction, 0u);
+  EXPECT_EQ(ntp.IntoTimestamp(sr), ts);
+}
 
 TEST(RtpTimePacketTest, SerializeDeserialize) {
   RtpTimePacket pkt;
