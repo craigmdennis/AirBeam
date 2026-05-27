@@ -9,6 +9,7 @@
 #include <atomic>
 #include <cstring>
 #include <functional>
+#include <map>
 #include <string>
 #include <thread>
 
@@ -25,6 +26,7 @@ class BonjourBrowse {
     std::string fullname;
     std::string ip;
     uint16_t port;
+    std::map<std::string, std::string> txt;
     bool operator==(const ServiceInfo& other) const;
   };
 
@@ -34,6 +36,7 @@ class BonjourBrowse {
     std::string serviceName;
     std::string fullName;
     uint16_t port;
+    std::map<std::string, std::string> txt;
   };
 
  public:
@@ -54,6 +57,16 @@ class BonjourBrowse {
   ServiceFoundCallback callback_;
 
   void browseLoop();
+
+  // Poll a DNSServiceRef until a callback fires, max ~3s total. Returns
+  // true if a callback ran; false on timeout or error. Centralizes the
+  // previous one-shot select() pattern that silently dropped slow resolves.
+  static bool ProcessUntilCallback(DNSServiceRef ref,
+                                   const std::atomic<bool>& running);
+
+  static std::map<std::string, std::string> ParseTxt(
+      uint16_t txtLen, const unsigned char* txtRecord);
+
   static void DNSSD_API BrowseCallback(
       DNSServiceRef sdRef, DNSServiceFlags flags, uint32_t interfaceIndex,
       DNSServiceErrorType errorCode, const char* serviceName,

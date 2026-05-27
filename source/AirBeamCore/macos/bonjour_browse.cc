@@ -2,6 +2,8 @@
 
 #include "bonjour_browse.h"
 
+#include <memory>
+
 #include "helper/logger.h"
 
 namespace AirBeamCore {
@@ -64,7 +66,7 @@ void BonjourBrowse::browseLoop() {
     FD_SET(fd, &readfds);
 
     struct timeval tv;
-    tv.tv_sec = 5;
+    tv.tv_sec = 1;
     tv.tv_usec = 0;
 
     int result = select(fd + 1, &readfds, nullptr, nullptr, &tv);
@@ -72,6 +74,50 @@ void BonjourBrowse::browseLoop() {
       DNSServiceProcessResult(browseRef_);
     }
   }
+}
+
+bool BonjourBrowse::ProcessUntilCallback(DNSServiceRef ref,
+                                         const std::atomic<bool>& running) {
+  int fd = DNSServiceRefSockFD(ref);
+  if (fd == -1) return false;
+
+  constexpr int kTotalTimeoutMs = 3000;
+  constexpr int kPollMs = 100;
+  int elapsed = 0;
+  while (elapsed < kTotalTimeoutMs && running.load()) {
+    fd_set readfds;
+    FD_ZERO(&readfds);
+    FD_SET(fd, &readfds);
+    struct timeval tv;
+    tv.tv_sec = 0;
+    tv.tv_usec = kPollMs * 1000;
+    int result = select(fd + 1, &readfds, nullptr, nullptr, &tv);
+    if (result > 0 && FD_ISSET(fd, &readfds)) {
+      DNSServiceProcessResult(ref);
+      return true;
+    }
+    elapsed += kPollMs;
+  }
+  return false;
+}
+
+std::map<std::string, std::string> BonjourBrowse::ParseTxt(
+    uint16_t txtLen, const unsigned char* txtRecord) {
+  std::map<std::string, std::string> out;
+  uint16_t i = 0;
+  while (i < txtLen) {
+    uint8_t entry_len = txtRecord[i++];
+    if (entry_len == 0 || i + entry_len > txtLen) break;
+    std::string entry(reinterpret_cast<const char*>(&txtRecord[i]), entry_len);
+    i += entry_len;
+    auto eq = entry.find('=');
+    if (eq == std::string::npos) {
+      out[entry] = "";
+    } else {
+      out[entry.substr(0, eq)] = entry.substr(eq + 1);
+    }
+  }
+  return out;
 }
 
 void DNSSD_API BonjourBrowse::BrowseCallback(
@@ -90,28 +136,18 @@ void DNSSD_API BonjourBrowse::BrowseCallback(
                           replyDomain, &BonjourBrowse::ResolveCallback, self);
 
     if (err == kDNSServiceErr_NoError) {
-      int fd = DNSServiceRefSockFD(resolveRef);
-      if (fd != -1) {
-        fd_set readfds;
-        FD_ZERO(&readfds);
-        FD_SET(fd, &readfds);
-        struct timeval tv;
-        tv.tv_sec = 5;
-        tv.tv_usec = 0;
-
-        int result = select(fd + 1, &readfds, nullptr, nullptr, &tv);
-        if (result > 0 && FD_ISSET(fd, &readfds)) {
-          DNSServiceProcessResult(resolveRef);
-        }
-      }
+      ProcessUntilCallback(resolveRef, self->running_);
       DNSServiceRefDeallocate(resolveRef);
     }
   } else {
-    BonjourBrowse* self = static_cast<BonjourBrowse*>(context);
     if (self && self->callback_) {
       ServiceInfo service_info;
-      service_info.name = extractShortName(serviceName);
-      service_info.fullname = serviceName;
+      service_info.name = serviceName;
+      // BrowseCallback gives the instance name only; the offline path needs
+      // the full DNS-SD name so callers can match the entry they were given
+      // at online time.
+      service_info.fullname =
+          std::string(serviceName) + "." + regtype + replyDomain;
       service_info.ip = "";
       service_info.port = 0;
       self->callback_(EventType::kServiceOffline, service_info);
@@ -131,27 +167,21 @@ void DNSSD_API BonjourBrowse::ResolveCallback(
 
   port = ntohs(port);
 
-  ContextForAddr* ctx = new ContextForAddr{self, "", fullname, port};
+  auto ctx = std::make_unique<ContextForAddr>();
+  ctx->browser = self;
+  ctx->fullName = fullname;
+  ctx->port = port;
+  ctx->txt = ParseTxt(txtLen, txtRecord);
 
   DNSServiceRef addrRef;
   DNSServiceErrorType err = DNSServiceGetAddrInfo(
       &addrRef, 0, interfaceIndex, kDNSServiceProtocol_IPv4, hosttarget,
-      &BonjourBrowse::GetAddrInfoCallback, ctx);
+      &BonjourBrowse::GetAddrInfoCallback, ctx.get());
 
   if (err == kDNSServiceErr_NoError) {
-    int fd = DNSServiceRefSockFD(addrRef);
-    if (fd != -1) {
-      fd_set readfds;
-      FD_ZERO(&readfds);
-      FD_SET(fd, &readfds);
-      struct timeval tv;
-      tv.tv_sec = 5;
-      tv.tv_usec = 0;
-
-      int result = select(fd + 1, &readfds, nullptr, nullptr, &tv);
-      if (result > 0 && FD_ISSET(fd, &readfds)) {
-        DNSServiceProcessResult(addrRef);
-      }
+    if (ProcessUntilCallback(addrRef, self->running_)) {
+      // GetAddrInfoCallback consumed and deleted ctx.
+      ctx.release();
     }
     DNSServiceRefDeallocate(addrRef);
   }
@@ -161,10 +191,10 @@ void DNSSD_API BonjourBrowse::GetAddrInfoCallback(
     DNSServiceRef sdRef, DNSServiceFlags flags, uint32_t interfaceIndex,
     DNSServiceErrorType errorCode, const char* hostname,
     const struct sockaddr* address, uint32_t ttl, void* context) {
-  if (errorCode != kDNSServiceErr_NoError) return;
   if (!context) return;
+  std::unique_ptr<ContextForAddr> ctx(static_cast<ContextForAddr*>(context));
+  if (errorCode != kDNSServiceErr_NoError) return;
 
-  ContextForAddr* ctx = static_cast<ContextForAddr*>(context);
   BonjourBrowse* self = ctx->browser;
 
   char ipStr[INET6_ADDRSTRLEN] = {0};
@@ -182,10 +212,9 @@ void DNSSD_API BonjourBrowse::GetAddrInfoCallback(
     service_info.fullname = ctx->fullName;
     service_info.ip = ipStr;
     service_info.port = ctx->port;
+    service_info.txt = std::move(ctx->txt);
     self->callback_(EventType::kServiceOnline, service_info);
   }
-
-  delete ctx;
 }
 
 std::string BonjourBrowse::extractShortName(const std::string& fullname) {
