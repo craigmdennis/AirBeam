@@ -11,6 +11,7 @@
 #include <sys/types.h>
 #include <unistd.h>
 
+#include <atomic>
 #include <chrono>
 #include <memory>
 #include <mutex>
@@ -20,6 +21,7 @@
 #include "aspl/Device.hpp"
 #include "aspl/IORequestHandler.hpp"
 #include "aspl/Plugin.hpp"
+#include "helper/errcode.h"
 #include "helper/logger.h"
 #include "macos/bonjour_browse.h"
 #include "macos/volume_observer.h"
@@ -53,13 +55,20 @@ class RaopHandler : public aspl::ControlRequestHandler,
     volume_control->SetScalarValue(0.5);
   }
 
-  OSStatus OnStartIO() override {
-    Prepare();
+  ~RaopHandler() { StopWorkers(); }
 
+  OSStatus OnStartIO() override {
+    ErrCode ret = raop_->Start();
+    if (ret != kOk) {
+      ABDebugLog("raop_->Start failed, ret=%d", ret);
+      // Surface as device-not-ready rather than crashing coreaudiod.
+      return kAudioHardwareNotRunningError;
+    }
+    StartWorkers();
     return kAudioHardwareNoError;
   }
 
-  void OnStopIO() override {}
+  void OnStopIO() override { StopWorkers(); }
 
   void OnWriteMixedOutput(const std::shared_ptr<aspl::Stream>& stream,
                           Float64 zeroTimestamp, Float64 timestamp,
@@ -77,57 +86,63 @@ class RaopHandler : public aspl::ControlRequestHandler,
   ConcurrentByteFIFO fifo_;
   aspl::Device& device_;
 
-  std::unique_ptr<std::thread> consumer_thread_;
+  std::atomic<bool> stop_{false};
+  std::thread consumer_thread_;
+  std::thread volume_init_thread_;
 
-  void Prepare() {
-    if (consumer_thread_) {
-      return;
-    }
+  void StartWorkers() {
+    if (consumer_thread_.joinable()) return;
+    stop_.store(false);
 
-    raop_->Start();
-    consumer_thread_ = std::make_unique<std::thread>([&]() {
-      while (true) {
+    consumer_thread_ = std::thread([this]() {
+      while (!stop_.load()) {
         RtpAudioPacketChunk chunk, encoded;
         size_t read_cnt = fifo_.Read(chunk.data_, sizeof(chunk.data_));
-        chunk.len_ = read_cnt;
         if (read_cnt == 0) {
+          if (stop_.load()) return;
           continue;
         }
-
+        chunk.len_ = read_cnt;
         PCMCodec::Encode(chunk, encoded);
         encoded.len_ = chunk.len_;
-
         raop_->AcceptFrame();
-        raop_->SendChunk(encoded);
+        if (raop_->SendChunk(encoded) != kOk) {
+          // Network/peer dropped. Stop the worker; do not exit coreaudiod.
+          return;
+        }
       }
     });
-    consumer_thread_->detach();
 
-    (new std::thread([=]() {
+    volume_init_thread_ = std::thread([this]() {
       auto device_uid = device_.GetDeviceUID();
-
       AudioObjectID output_device_id = 0;
-      while (true) {
-        OSStatus status =
-            VolumeObserver::FindAudioDeviceByUID(device_uid, output_device_id);
-
-        if (status == noErr) {
-          break;
-        }
+      while (!stop_.load()) {
+        OSStatus status = VolumeObserver::FindAudioDeviceByUID(
+            device_uid, output_device_id);
+        if (status == noErr) break;
         if (status == kAudioHardwareUnknownPropertyError) {
           std::this_thread::sleep_for(std::chrono::milliseconds(100));
           continue;
         }
         return;
       }
-
+      if (stop_.load()) return;
       raop_->SetVolume(50);
       volume_observer_ = std::make_unique<VolumeObserver>(
-          output_device_id, [=](Float32 volume) {
+          output_device_id, [this](Float32 volume) {
             uint8_t volume_percent = volume * 100;
             raop_->SetVolume(volume_percent);
           });
-    }))->detach();
+    });
+  }
+
+  void StopWorkers() {
+    if (stop_.exchange(true)) return;
+    fifo_.Stop();
+    raop_->Stop();
+    if (consumer_thread_.joinable()) consumer_thread_.join();
+    if (volume_init_thread_.joinable()) volume_init_thread_.join();
+    volume_observer_.reset();
   }
 };
 

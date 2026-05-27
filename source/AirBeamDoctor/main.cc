@@ -141,7 +141,11 @@ void TryChooseService(const std::vector<BonjourBrowse::ServiceInfo>& services,
 void TryRaop(const BonjourBrowse::ServiceInfo& service,
              const std::string& audio_pcm_path) {
   Raop raop(service.ip, service.port);
-  raop.Start();
+  auto ret = raop.Start();
+  if (ret != AirBeamCore::helper::kOk) {
+    LOG(ERROR) << "Raop::Start failed, ret=" << ret;
+    return;
+  }
   raop.SetVolume(30);
 
   LOG(INFO) << "Service Connected";
