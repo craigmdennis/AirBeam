@@ -13,6 +13,7 @@
 
 #include <atomic>
 #include <chrono>
+#include <condition_variable>
 #include <memory>
 #include <mutex>
 #include <thread>
@@ -78,10 +79,12 @@ class RaopHandler : public aspl::ControlRequestHandler,
     fifo_.TryWrite(reinterpret_cast<const uint8_t*>(buff), buffBytesSize);
   }
 
- public:
-  std::unique_ptr<VolumeObserver> volume_observer_ = nullptr;
-
  private:
+  // volume_observer_ must be declared above raop_ so it destructs FIRST.
+  // Its volume-change callback captures `this` and calls raop_->SetVolume;
+  // if the observer outlived raop_ (the prior public-member ordering),
+  // a callback firing during destruction would touch a half-destroyed Raop.
+  std::unique_ptr<VolumeObserver> volume_observer_ = nullptr;
   std::shared_ptr<Raop> raop_;
   ConcurrentByteFIFO fifo_;
   aspl::Device& device_;
@@ -89,6 +92,22 @@ class RaopHandler : public aspl::ControlRequestHandler,
   std::atomic<bool> stop_{false};
   std::thread consumer_thread_;
   std::thread volume_init_thread_;
+
+  // Mirrors the Raop class idiom: stop_cv_ + stop_mtx_ + SleepOrStop()
+  // gives the volume-init thread a CV-based interruptible sleep instead
+  // of a 100ms sleep_for poll, cutting shutdown latency to near-zero.
+  std::mutex stop_mtx_;
+  std::condition_variable stop_cv_;
+
+  // Returns true if the timeout elapsed normally, false if Stop was
+  // requested (caller's loop should exit). Safe under spurious wakeups
+  // and when stop_ is already set before the wait begins — the predicate
+  // is checked synchronously by wait_for.
+  bool SleepOrStop(std::chrono::milliseconds duration) {
+    std::unique_lock<std::mutex> lock(stop_mtx_);
+    return !stop_cv_.wait_for(lock, duration,
+                              [this]() { return stop_.load(); });
+  }
 
   void StartWorkers() {
     if (consumer_thread_.joinable()) return;
@@ -121,7 +140,7 @@ class RaopHandler : public aspl::ControlRequestHandler,
             device_uid, output_device_id);
         if (status == noErr) break;
         if (status == kAudioHardwareUnknownPropertyError) {
-          std::this_thread::sleep_for(std::chrono::milliseconds(100));
+          if (!SleepOrStop(std::chrono::milliseconds(100))) return;
           continue;
         }
         return;
@@ -138,11 +157,17 @@ class RaopHandler : public aspl::ControlRequestHandler,
 
   void StopWorkers() {
     if (stop_.exchange(true)) return;
+    // Reset the observer FIRST so any in-flight volume callback that
+    // captured `this` cannot reach raop_ after we tear it down. Defense
+    // in depth — the new declaration order also guarantees this ordering
+    // at destruction time.
+    volume_observer_.reset();
     fifo_.Stop();
     raop_->Stop();
+    // Wake the volume_init_thread out of any SleepOrStop wait.
+    stop_cv_.notify_all();
     if (consumer_thread_.joinable()) consumer_thread_.join();
     if (volume_init_thread_.joinable()) volume_init_thread_.join();
-    volume_observer_.reset();
   }
 };
 
