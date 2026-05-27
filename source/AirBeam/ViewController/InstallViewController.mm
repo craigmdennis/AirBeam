@@ -61,7 +61,39 @@ static int RunPrivilegedTool(AuthorizationRef authRef, const char *toolPath,
     NSLog(@"RunPrivilegedTool: no AB_EXIT marker. Output: %s", output.c_str());
     return -1;
   }
-  return atoi(output.c_str() + pos + 8);
+  int exitCode = atoi(output.c_str() + pos + 8);
+  if (exitCode != 0) {
+    // Tool's stdout/stderr precedes the marker line; surface it for diagnosis
+    // (e.g. "/bin/cp: ...: Permission denied"). Without this the caller is
+    // blind to *why* the tool failed.
+    std::string toolOutput = output.substr(0, pos);
+    NSLog(@"RunPrivilegedTool: %s exited %d. Output: %s", toolPath, exitCode,
+          toolOutput.c_str());
+  }
+  return exitCode;
+}
+
+// Ask launchd to cycle coreaudiod cleanly. coreaudiod runs in the system
+// launchd domain (com.apple.audio.coreaudiod), so kicking it requires root
+// — hence the AuthorizationRef.
+//
+// We intentionally do NOT surface kickstart's exit code as a failure of the
+// surrounding install/uninstall:
+//   - launchctl returns non-zero if the service is not currently loaded,
+//     which is benign — coreaudiod relaunches on next audio demand and will
+//     pick up the new bundle then.
+//   - If kickstart itself genuinely failed (e.g. user dismissed a follow-up
+//     auth prompt), the bundle copy already succeeded; the user can reboot
+//     to reload the driver if virtual devices don't appear.
+// The output log inside RunPrivilegedTool still records what happened.
+static void KickCoreAudiod(AuthorizationRef authRef) {
+  const char *kickArgs[] = {"kickstart", "-k", "system/com.apple.audio.coreaudiod", NULL};
+  int rc = RunPrivilegedTool(authRef, "/bin/launchctl", kickArgs);
+  if (rc != 0) {
+    NSLog(@"KickCoreAudiod: launchctl kickstart returned %d (benign if "
+          @"coreaudiod was not loaded)",
+          rc);
+  }
 }
 
 @implementation InstallViewController
@@ -155,6 +187,29 @@ static int RunPrivilegedTool(AuthorizationRef authRef, const char *toolPath,
   }
 
   if (self.isInstalled) {
+    // Confirm before uninstalling — the action restarts coreaudiod and
+    // interrupts any audio currently routed through the AirBeam virtual
+    // devices. Install is not gated this way because it is reversible.
+    NSAlert *confirm = [[NSAlert alloc] init];
+    [confirm setMessageText:@"Uninstall AirBeam audio driver?"];
+    [confirm setInformativeText:@"This will remove the AirBeam virtual HomePod devices from "
+                                @"your audio menu and restart coreaudiod. Audio currently "
+                                @"routed through AirBeam will be interrupted."];
+    [confirm setAlertStyle:NSAlertStyleWarning];
+    // Order matters: the first button added becomes the default (Return).
+    // Cancel is the safe default to defend against an accidental double-
+    // click on the action button immediately after install.
+    NSButton *cancelButton = [confirm addButtonWithTitle:@"Cancel"];
+    cancelButton.keyEquivalent = @"\033";  // Escape
+    NSButton *uninstallButton = [confirm addButtonWithTitle:@"Uninstall"];
+    if (@available(macOS 11.0, *)) {
+      uninstallButton.hasDestructiveAction = YES;
+    }
+    NSModalResponse response = [confirm runModal];
+    [confirm release];
+    if (response != NSAlertSecondButtonReturn) {
+      return;
+    }
     [self uninstallASP];
   } else {
     [self installASP];
@@ -207,53 +262,60 @@ static int RunPrivilegedTool(AuthorizationRef authRef, const char *toolPath,
     }
   }
 
-  NSError *copyError = nil;
-  if ([fileManager copyItemAtPath:driverPathInBundle toPath:kAirBeamASPPath error:&copyError]) {
-    NSLog(@"AirBeamASP.driver copied successfully to %@", kAirBeamASPPath);
-    dispatch_async(dispatch_get_main_queue(), ^{
-      [self loadASPStatus];
-      [self updateUI];
-    });
-    return YES;
-  }
-
-  NSLog(@"Error copying driver: %@", copyError);
-  if (error != NULL) {
-    *error = copyError;
-  }
-
-  AuthorizationRef authorizationRef;
-  OSStatus status = AuthorizationCreate(NULL, kAuthorizationEmptyEnvironment,
-                                        kAuthorizationFlagDefaults, &authorizationRef);
-  if (status != errAuthorizationSuccess) {
-    NSLog(@"Error creating authorization reference: %d", status);
-    return NO;
-  }
-
-  // /bin/cp with an explicit arg vector — no shell interpretation of paths.
-  const char *cpArgs[] = {"-R", [driverPathInBundle UTF8String], [kAirBeamASPPath UTF8String],
-                          NULL};
-  int cpStatus = RunPrivilegedTool(authorizationRef, "/bin/cp", cpArgs);
-
-  // Ask launchd to cycle coreaudiod cleanly; killall -9 is a sledgehammer
-  // that future macOS versions may restrict on system daemons.
-  const char *kickArgs[] = {"kickstart", "-k", "system/com.apple.audio.coreaudiod", NULL};
-  (void)RunPrivilegedTool(authorizationRef, "/bin/launchctl", kickArgs);
-
-  AuthorizationFree(authorizationRef, kAuthorizationFlagDestroyRights);
-
-  if (cpStatus != 0) {
-    NSLog(@"Error executing privileged copy: %d", cpStatus);
+  // Acquire admin auth up front. AuthorizationCreate itself does not prompt
+  // — the system password sheet appears on the first AEWP call. Holding the
+  // ref across the whole flow means the user sees at most one prompt
+  // regardless of whether we take the user-perm-success path (kickstart
+  // only) or the privileged-copy path (cp + kickstart).
+  AuthorizationRef authorizationRef = NULL;
+  OSStatus authStatus = AuthorizationCreate(NULL, kAuthorizationEmptyEnvironment,
+                                            kAuthorizationFlagDefaults, &authorizationRef);
+  if (authStatus != errAuthorizationSuccess) {
+    NSLog(@"Error creating authorization reference: %d", authStatus);
     if (error != NULL) {
       *error = [NSError errorWithDomain:NSOSStatusErrorDomain
-                                   code:cpStatus
+                                   code:authStatus
                                userInfo:@{
                                  NSLocalizedDescriptionKey :
-                                     @"Failed to copy driver with administrator privileges."
+                                     @"Failed to obtain administrator authorization."
                                }];
     }
     return NO;
   }
+
+  NSError *copyError = nil;
+  BOOL copied = [fileManager copyItemAtPath:driverPathInBundle
+                                    toPath:kAirBeamASPPath
+                                     error:&copyError];
+
+  if (!copied) {
+    NSLog(@"Direct copy failed (%@); falling back to privileged copy.", copyError);
+
+    // /bin/cp with an explicit arg vector — no shell interpretation of paths.
+    const char *cpArgs[] = {"-R", [driverPathInBundle UTF8String], [kAirBeamASPPath UTF8String],
+                            NULL};
+    int cpStatus = RunPrivilegedTool(authorizationRef, "/bin/cp", cpArgs);
+    if (cpStatus != 0) {
+      NSLog(@"Error executing privileged copy: %d", cpStatus);
+      AuthorizationFree(authorizationRef, kAuthorizationFlagDestroyRights);
+      if (error != NULL) {
+        *error = [NSError errorWithDomain:NSOSStatusErrorDomain
+                                     code:cpStatus
+                                 userInfo:@{
+                                   NSLocalizedDescriptionKey :
+                                       @"Failed to copy driver with administrator privileges."
+                                 }];
+      }
+      return NO;
+    }
+  }
+
+  // Always kick coreaudiod after a successful copy, regardless of which path
+  // landed the bundle. Without this, a user with write access to the HAL
+  // directory (dev machine, post-chown) gets the new bundle on disk while
+  // coreaudiod keeps serving the old cached code until next reboot.
+  KickCoreAudiod(authorizationRef);
+  AuthorizationFree(authorizationRef, kAuthorizationFlagDestroyRights);
 
   NSLog(@"AirBeamASP.driver copied successfully to %@", kAirBeamASPPath);
   dispatch_async(dispatch_get_main_queue(), ^{
@@ -290,49 +352,53 @@ static int RunPrivilegedTool(AuthorizationRef authRef, const char *toolPath,
     return NO;
   }
 
-  NSError *removeError = nil;
-  if ([fileManager removeItemAtPath:kAirBeamASPPath error:&removeError]) {
-    NSLog(@"AirBeamASP.driver removed successfully from %@", kAirBeamASPPath);
-    dispatch_async(dispatch_get_main_queue(), ^{
-      [self loadASPStatus];
-      [self updateUI];
-    });
-    return YES;
-  }
-
-  NSLog(@"Error removing driver: %@", removeError);
-  if (error != NULL) {
-    *error = removeError;
-  }
-
-  AuthorizationRef authorizationRef;
-  OSStatus status = AuthorizationCreate(NULL, kAuthorizationEmptyEnvironment,
-                                        kAuthorizationFlagDefaults, &authorizationRef);
-  if (status != errAuthorizationSuccess) {
-    NSLog(@"Error creating authorization reference: %d", status);
-    return NO;
-  }
-
-  const char *rmArgs[] = {"-rf", [kAirBeamASPPath UTF8String], NULL};
-  int rmStatus = RunPrivilegedTool(authorizationRef, "/bin/rm", rmArgs);
-
-  const char *kickArgs[] = {"kickstart", "-k", "system/com.apple.audio.coreaudiod", NULL};
-  (void)RunPrivilegedTool(authorizationRef, "/bin/launchctl", kickArgs);
-
-  AuthorizationFree(authorizationRef, kAuthorizationFlagDestroyRights);
-
-  if (rmStatus != 0) {
-    NSLog(@"Error executing privileged removal: %d", rmStatus);
+  // Acquire admin auth up front so we can kick coreaudiod after a successful
+  // user-permission remove. See installDriverWithError: for the rationale on
+  // single-prompt UX.
+  AuthorizationRef authorizationRef = NULL;
+  OSStatus authStatus = AuthorizationCreate(NULL, kAuthorizationEmptyEnvironment,
+                                            kAuthorizationFlagDefaults, &authorizationRef);
+  if (authStatus != errAuthorizationSuccess) {
+    NSLog(@"Error creating authorization reference: %d", authStatus);
     if (error != NULL) {
       *error = [NSError errorWithDomain:NSOSStatusErrorDomain
-                                   code:rmStatus
+                                   code:authStatus
                                userInfo:@{
                                  NSLocalizedDescriptionKey :
-                                     @"Failed to remove driver with administrator privileges."
+                                     @"Failed to obtain administrator authorization."
                                }];
     }
     return NO;
   }
+
+  NSError *removeError = nil;
+  BOOL removed = [fileManager removeItemAtPath:kAirBeamASPPath error:&removeError];
+
+  if (!removed) {
+    NSLog(@"Direct remove failed (%@); falling back to privileged remove.", removeError);
+
+    const char *rmArgs[] = {"-rf", [kAirBeamASPPath UTF8String], NULL};
+    int rmStatus = RunPrivilegedTool(authorizationRef, "/bin/rm", rmArgs);
+    if (rmStatus != 0) {
+      NSLog(@"Error executing privileged removal: %d", rmStatus);
+      AuthorizationFree(authorizationRef, kAuthorizationFlagDestroyRights);
+      if (error != NULL) {
+        *error = [NSError errorWithDomain:NSOSStatusErrorDomain
+                                     code:rmStatus
+                                 userInfo:@{
+                                   NSLocalizedDescriptionKey :
+                                       @"Failed to remove driver with administrator privileges."
+                                 }];
+      }
+      return NO;
+    }
+  }
+
+  // Always kick coreaudiod after a successful remove so the daemon drops its
+  // cached reference to the now-deleted bundle; otherwise the virtual
+  // HomePod devices linger in the audio menu until reboot.
+  KickCoreAudiod(authorizationRef);
+  AuthorizationFree(authorizationRef, kAuthorizationFlagDestroyRights);
 
   NSLog(@"AirBeamASP.driver removed successfully from %@", kAirBeamASPPath);
   dispatch_async(dispatch_get_main_queue(), ^{
