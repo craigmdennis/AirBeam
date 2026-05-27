@@ -39,9 +39,10 @@ using namespace AirBeamCore::macos;
 constexpr UInt32 SampleRate = 44100;
 constexpr UInt32 ChannelCount = 2;
 
-// 256 KB ≈ 1.5 s of 44.1 kHz stereo 16-bit PCM. Cap latency growth on
-// network stall; the previous 30 MB allowed ~170 s of unbounded drift.
-const size_t kFiFOCapacity = 256 * 1024;
+// 64 KB ≈ 370 ms of 44.1 kHz stereo 16-bit PCM (~176 KB/s). Enough to ride
+// through a typical Wi-Fi retransmit burst while keeping the latency-drift
+// ceiling low; cuts worst-case backlog ~4× vs the prior 256 KB setting.
+const size_t kFiFOCapacity = 64 * 1024;
 
 class RaopHandler : public aspl::ControlRequestHandler,
                     public aspl::IORequestHandler {
@@ -168,6 +169,10 @@ class RaopHandler : public aspl::ControlRequestHandler,
     stop_cv_.notify_all();
     if (consumer_thread_.joinable()) consumer_thread_.join();
     if (volume_init_thread_.joinable()) volume_init_thread_.join();
+    // Surface accumulated audio drops in syslog so an operator inspecting a
+    // device-disconnect can tell whether bytes were lost on the producer side.
+    ABDebugLog("RaopHandler stopped, fifo drop bytes=%llu",
+               static_cast<unsigned long long>(fifo_.GetDropCount()));
   }
 };
 

@@ -150,7 +150,7 @@ void TryRaop(const BonjourBrowse::ServiceInfo& service,
 
   LOG(INFO) << "Service Connected";
 
-  constexpr size_t kFiFOCapacity = 256 * 1024;
+  constexpr size_t kFiFOCapacity = 64 * 1024;
 
   ConcurrentByteFIFO fifo(kFiFOCapacity);
   std::ifstream ifs(audio_pcm_path, std::ios::binary);
