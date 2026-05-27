@@ -1,5 +1,11 @@
 cmake_minimum_required(VERSION 3.22 FATAL_ERROR)
 
+# libASPL 3.1.1 declares cmake_minimum_required below CMake 4's floor.
+# Pin a policy floor here so CPM-fetched deps configure on CMake 4.x.
+if(NOT DEFINED CMAKE_POLICY_VERSION_MINIMUM)
+  set(CMAKE_POLICY_VERSION_MINIMUM 3.5)
+endif()
+
 project(
   AirBeam
   LANGUAGES CXX
