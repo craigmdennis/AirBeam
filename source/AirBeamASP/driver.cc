@@ -36,7 +36,9 @@ using namespace AirBeamCore::macos;
 constexpr UInt32 SampleRate = 44100;
 constexpr UInt32 ChannelCount = 2;
 
-const size_t kFiFOCapacity = 30 * 1024 * 1024;  // 30MB buffer
+// 256 KB ≈ 1.5 s of 44.1 kHz stereo 16-bit PCM. Cap latency growth on
+// network stall; the previous 30 MB allowed ~170 s of unbounded drift.
+const size_t kFiFOCapacity = 256 * 1024;
 
 class RaopHandler : public aspl::ControlRequestHandler,
                     public aspl::IORequestHandler {
@@ -62,7 +64,9 @@ class RaopHandler : public aspl::ControlRequestHandler,
   void OnWriteMixedOutput(const std::shared_ptr<aspl::Stream>& stream,
                           Float64 zeroTimestamp, Float64 timestamp,
                           const void* buff, UInt32 buffBytesSize) override {
-    fifo_.Write(reinterpret_cast<const uint8_t*>(buff), buffBytesSize);
+    // Real-time audio thread — must never block. Drop on full instead of
+    // freezing coreaudiod, which would silence all macOS audio.
+    fifo_.TryWrite(reinterpret_cast<const uint8_t*>(buff), buffBytesSize);
   }
 
  public:

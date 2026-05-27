@@ -124,3 +124,68 @@ TEST(ConcurrentByteFIFOTest, ReadTimeoutWhenEmpty) {
                 .count(),
             25);
 }
+
+TEST(ConcurrentByteFIFOTest, TryWriteReturnsPartialWhenNearFull) {
+  ConcurrentByteFIFO fifo(4);
+  uint8_t a[3] = {1, 2, 3};
+  EXPECT_EQ(fifo.TryWrite(a, 3), 3u);
+  uint8_t b[3] = {4, 5, 6};
+  EXPECT_EQ(fifo.TryWrite(b, 3), 1u);
+  EXPECT_TRUE(fifo.Full());
+}
+
+TEST(ConcurrentByteFIFOTest, TryWriteDropsWhenFull) {
+  ConcurrentByteFIFO fifo(2);
+  uint8_t a[2] = {1, 2};
+  EXPECT_EQ(fifo.TryWrite(a, 2), 2u);
+  uint8_t b[2] = {3, 4};
+  EXPECT_EQ(fifo.TryWrite(b, 2), 0u);
+}
+
+TEST(ConcurrentByteFIFOTest, TryReadReturnsZeroWhenEmpty) {
+  ConcurrentByteFIFO fifo(4);
+  uint8_t out[4];
+  EXPECT_EQ(fifo.TryRead(out, 4), 0u);
+}
+
+TEST(ConcurrentByteFIFOTest, BulkWriteWrapsAroundCorrectly) {
+  ConcurrentByteFIFO fifo(8);
+  uint8_t initial[5] = {1, 2, 3, 4, 5};
+  fifo.Write(initial, 5);
+  uint8_t drained[3];
+  fifo.Read(drained, 3);
+  uint8_t more[5] = {10, 11, 12, 13, 14};
+  EXPECT_EQ(fifo.Write(more, 5), 5u);
+  uint8_t out[7];
+  EXPECT_EQ(fifo.Read(out, 7), 7u);
+  EXPECT_EQ(out[0], 4);
+  EXPECT_EQ(out[1], 5);
+  EXPECT_EQ(out[2], 10);
+  EXPECT_EQ(out[6], 14);
+}
+
+TEST(ConcurrentByteFIFOTest, StopUnblocksBlockedReader) {
+  ConcurrentByteFIFO fifo(4);
+  std::thread stopper([&fifo]() {
+    std::this_thread::sleep_for(std::chrono::milliseconds(20));
+    fifo.Stop();
+  });
+  uint8_t buf[4];
+  size_t r = fifo.Read(buf, 4);
+  stopper.join();
+  EXPECT_EQ(r, 0u);
+}
+
+TEST(ConcurrentByteFIFOTest, StopUnblocksBlockedWriter) {
+  ConcurrentByteFIFO fifo(2);
+  uint8_t initial[2] = {1, 2};
+  fifo.Write(initial, 2);
+  std::thread stopper([&fifo]() {
+    std::this_thread::sleep_for(std::chrono::milliseconds(20));
+    fifo.Stop();
+  });
+  uint8_t more[2] = {3, 4};
+  size_t w = fifo.Write(more, 2);
+  stopper.join();
+  EXPECT_EQ(w, 0u);
+}
