@@ -9,6 +9,25 @@ static NSString *const kAirBeamASPPath = @"/Library/Audio/Plug-Ins/HAL/AirBeamAS
 static NSString *const kAirBeamInstallStatusChangedNotification =
     @"AirBeamInstallStatusChangedNotification";
 
+// Run a tool with explicit args (no shell) under existing admin auth.
+// Returns 0 on success, non-zero exit / spawn-error otherwise.
+static int RunPrivilegedTool(AuthorizationRef authRef, const char *toolPath,
+                             const char *const *args) {
+  FILE *pipe = NULL;
+  OSStatus status = AuthorizationExecuteWithPrivileges(
+      authRef, toolPath, kAuthorizationFlagDefaults, (char *const *)args, &pipe);
+  if (status != errAuthorizationSuccess) {
+    return (int)status;
+  }
+  if (pipe) {
+    char buf[256];
+    while (fread(buf, 1, sizeof(buf), pipe) > 0) {
+    }
+    fclose(pipe);
+  }
+  return 0;
+}
+
 @implementation InstallViewController
 
 - (void)installStatusChanged:(NSNotification *)notification {
@@ -110,7 +129,7 @@ static NSString *const kAirBeamInstallStatusChangedNotification =
   NSError *error = nil;
   if (![self installDriverWithError:&error]) {
     NSAlert *alert = [[NSAlert alloc] init];
-    [alert setMessageText:@"安装失败"];
+    [alert setMessageText:@"Install failed"];
     [alert setInformativeText:[error localizedDescription]];
     [alert setAlertStyle:NSAlertStyleCritical];
     [alert addButtonWithTitle:@"OK"];
@@ -153,54 +172,7 @@ static NSString *const kAirBeamInstallStatusChangedNotification =
   }
 
   NSError *copyError = nil;
-  if (![fileManager copyItemAtPath:driverPathInBundle toPath:kAirBeamASPPath error:&copyError]) {
-    NSLog(@"Error copying driver: %@", copyError);
-    if (error != NULL) {
-      *error = copyError;
-    }
-
-    OSStatus status;
-    AuthorizationRef authorizationRef;
-
-    status = AuthorizationCreate(NULL, kAuthorizationEmptyEnvironment, kAuthorizationFlagDefaults,
-                                 &authorizationRef);
-    if (status != errAuthorizationSuccess) {
-      NSLog(@"Error creating authorization reference: %d", status);
-      return NO;
-    }
-
-    NSString *command = [NSString
-        stringWithFormat:@"/bin/cp -r \"%@\" \"%@\" && killall -u _coreaudiod -9 coreaudiod",
-                         driverPathInBundle, kAirBeamASPPath];
-    const char *toolPath = "/bin/sh";
-    const char *arguments[] = {"-c", [command UTF8String], NULL};
-    FILE *pipe = NULL;
-
-    status = AuthorizationExecuteWithPrivileges(
-        authorizationRef, toolPath, kAuthorizationFlagDefaults, (char *const *)arguments, &pipe);
-
-    AuthorizationFree(authorizationRef, kAuthorizationFlagDestroyRights);
-
-    if (status != errAuthorizationSuccess) {
-      NSLog(@"Error executing privileged copy: %d", status);
-      if (error != NULL) {
-        *error = [NSError errorWithDomain:NSOSStatusErrorDomain
-                                     code:status
-                                 userInfo:@{
-                                   NSLocalizedDescriptionKey :
-                                       @"Failed to copy driver with administrator privileges."
-                                 }];
-      }
-      return NO;
-    } else {
-      NSLog(@"AirBeamASP.driver copied successfully to %@", kAirBeamASPPath);
-      dispatch_async(dispatch_get_main_queue(), ^{
-        [self loadASPStatus];
-        [self updateUI];
-      });
-      return YES;
-    }
-  } else {
+  if ([fileManager copyItemAtPath:driverPathInBundle toPath:kAirBeamASPPath error:&copyError]) {
     NSLog(@"AirBeamASP.driver copied successfully to %@", kAirBeamASPPath);
     dispatch_async(dispatch_get_main_queue(), ^{
       [self loadASPStatus];
@@ -208,13 +180,58 @@ static NSString *const kAirBeamInstallStatusChangedNotification =
     });
     return YES;
   }
+
+  NSLog(@"Error copying driver: %@", copyError);
+  if (error != NULL) {
+    *error = copyError;
+  }
+
+  AuthorizationRef authorizationRef;
+  OSStatus status = AuthorizationCreate(NULL, kAuthorizationEmptyEnvironment,
+                                        kAuthorizationFlagDefaults, &authorizationRef);
+  if (status != errAuthorizationSuccess) {
+    NSLog(@"Error creating authorization reference: %d", status);
+    return NO;
+  }
+
+  // /bin/cp with an explicit arg vector — no shell interpretation of paths.
+  const char *cpArgs[] = {"-R", [driverPathInBundle UTF8String], [kAirBeamASPPath UTF8String],
+                          NULL};
+  int cpStatus = RunPrivilegedTool(authorizationRef, "/bin/cp", cpArgs);
+
+  // Ask launchd to cycle coreaudiod cleanly; killall -9 is a sledgehammer
+  // that future macOS versions may restrict on system daemons.
+  const char *kickArgs[] = {"kickstart", "-k", "system/com.apple.audio.coreaudiod", NULL};
+  (void)RunPrivilegedTool(authorizationRef, "/bin/launchctl", kickArgs);
+
+  AuthorizationFree(authorizationRef, kAuthorizationFlagDestroyRights);
+
+  if (cpStatus != 0) {
+    NSLog(@"Error executing privileged copy: %d", cpStatus);
+    if (error != NULL) {
+      *error = [NSError errorWithDomain:NSOSStatusErrorDomain
+                                   code:cpStatus
+                               userInfo:@{
+                                 NSLocalizedDescriptionKey :
+                                     @"Failed to copy driver with administrator privileges."
+                               }];
+    }
+    return NO;
+  }
+
+  NSLog(@"AirBeamASP.driver copied successfully to %@", kAirBeamASPPath);
+  dispatch_async(dispatch_get_main_queue(), ^{
+    [self loadASPStatus];
+    [self updateUI];
+  });
+  return YES;
 }
 
 - (void)uninstallASP {
   NSError *error = nil;
   if (![self uninstallDriverWithError:&error]) {
     NSAlert *alert = [[NSAlert alloc] init];
-    [alert setMessageText:@"卸载失败"];
+    [alert setMessageText:@"Uninstall failed"];
     [alert setInformativeText:[error localizedDescription]];
     [alert setAlertStyle:NSAlertStyleCritical];
     [alert addButtonWithTitle:@"OK"];
@@ -238,54 +255,7 @@ static NSString *const kAirBeamInstallStatusChangedNotification =
   }
 
   NSError *removeError = nil;
-  if (![fileManager removeItemAtPath:kAirBeamASPPath error:&removeError]) {
-    NSLog(@"Error removing driver: %@", removeError);
-    if (error != NULL) {
-      *error = removeError;
-    }
-
-    OSStatus status;
-    AuthorizationRef authorizationRef;
-
-    status = AuthorizationCreate(NULL, kAuthorizationEmptyEnvironment, kAuthorizationFlagDefaults,
-                                 &authorizationRef);
-    if (status != errAuthorizationSuccess) {
-      NSLog(@"Error creating authorization reference: %d", status);
-      return NO;
-    }
-
-    NSString *command =
-        [NSString stringWithFormat:@"/bin/rm -rf '%@' && killall -u _coreaudiod -9 coreaudiod",
-                                   kAirBeamASPPath];
-    const char *toolPath = "/bin/sh";
-    const char *arguments[] = {"-c", [command UTF8String], NULL};
-    FILE *pipe = NULL;
-
-    status = AuthorizationExecuteWithPrivileges(
-        authorizationRef, toolPath, kAuthorizationFlagDefaults, (char *const *)arguments, &pipe);
-
-    AuthorizationFree(authorizationRef, kAuthorizationFlagDestroyRights);
-
-    if (status != errAuthorizationSuccess) {
-      NSLog(@"Error executing privileged removal: %d", status);
-      if (error != NULL) {
-        *error = [NSError errorWithDomain:NSOSStatusErrorDomain
-                                     code:status
-                                 userInfo:@{
-                                   NSLocalizedDescriptionKey :
-                                       @"Failed to remove driver with administrator privileges."
-                                 }];
-      }
-      return NO;
-    } else {
-      NSLog(@"AirBeamASP.driver removed successfully from %@", kAirBeamASPPath);
-      dispatch_async(dispatch_get_main_queue(), ^{
-        [self loadASPStatus];
-        [self updateUI];
-      });
-      return YES;
-    }
-  } else {
+  if ([fileManager removeItemAtPath:kAirBeamASPPath error:&removeError]) {
     NSLog(@"AirBeamASP.driver removed successfully from %@", kAirBeamASPPath);
     dispatch_async(dispatch_get_main_queue(), ^{
       [self loadASPStatus];
@@ -293,6 +263,47 @@ static NSString *const kAirBeamInstallStatusChangedNotification =
     });
     return YES;
   }
+
+  NSLog(@"Error removing driver: %@", removeError);
+  if (error != NULL) {
+    *error = removeError;
+  }
+
+  AuthorizationRef authorizationRef;
+  OSStatus status = AuthorizationCreate(NULL, kAuthorizationEmptyEnvironment,
+                                        kAuthorizationFlagDefaults, &authorizationRef);
+  if (status != errAuthorizationSuccess) {
+    NSLog(@"Error creating authorization reference: %d", status);
+    return NO;
+  }
+
+  const char *rmArgs[] = {"-rf", [kAirBeamASPPath UTF8String], NULL};
+  int rmStatus = RunPrivilegedTool(authorizationRef, "/bin/rm", rmArgs);
+
+  const char *kickArgs[] = {"kickstart", "-k", "system/com.apple.audio.coreaudiod", NULL};
+  (void)RunPrivilegedTool(authorizationRef, "/bin/launchctl", kickArgs);
+
+  AuthorizationFree(authorizationRef, kAuthorizationFlagDestroyRights);
+
+  if (rmStatus != 0) {
+    NSLog(@"Error executing privileged removal: %d", rmStatus);
+    if (error != NULL) {
+      *error = [NSError errorWithDomain:NSOSStatusErrorDomain
+                                   code:rmStatus
+                               userInfo:@{
+                                 NSLocalizedDescriptionKey :
+                                     @"Failed to remove driver with administrator privileges."
+                               }];
+    }
+    return NO;
+  }
+
+  NSLog(@"AirBeamASP.driver removed successfully from %@", kAirBeamASPPath);
+  dispatch_async(dispatch_get_main_queue(), ^{
+    [self loadASPStatus];
+    [self updateUI];
+  });
+  return YES;
 }
 
 - (NSString *)title {
