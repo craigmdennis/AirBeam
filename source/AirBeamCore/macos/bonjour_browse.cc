@@ -190,10 +190,11 @@ void DNSSD_API BonjourBrowse::ResolveCallback(
       &BonjourBrowse::GetAddrInfoCallback, ctx.get());
 
   if (err == kDNSServiceErr_NoError) {
-    if (ProcessUntilCallback(addrRef, self->running_)) {
-      // GetAddrInfoCallback consumed and deleted ctx.
-      ctx.release();
-    }
+    // ctx stays owned here until after DNSServiceRefDeallocate. DNS-SD calls
+    // GetAddrInfoCallback once per address (a Mac advertising itself returns
+    // both 127.0.0.1 and its LAN IP in one result), so the callback must not
+    // free it; doing so made the second call read freed memory and crash.
+    ProcessUntilCallback(addrRef, self->running_);
     DNSServiceRefDeallocate(addrRef);
   }
 }
@@ -203,7 +204,9 @@ void DNSSD_API BonjourBrowse::GetAddrInfoCallback(
     DNSServiceErrorType errorCode, const char* hostname,
     const struct sockaddr* address, uint32_t ttl, void* context) {
   if (!context) return;
-  std::unique_ptr<ContextForAddr> ctx(static_cast<ContextForAddr*>(context));
+  // Borrowed: ResolveCallback owns ctx and may see this callback run more
+  // than once for one request.
+  auto* ctx = static_cast<ContextForAddr*>(context);
   if (errorCode != kDNSServiceErr_NoError) return;
 
   BonjourBrowse* self = ctx->browser;
@@ -223,7 +226,7 @@ void DNSSD_API BonjourBrowse::GetAddrInfoCallback(
     service_info.fullname = ctx->fullName;
     service_info.ip = ipStr;
     service_info.port = ctx->port;
-    service_info.txt = std::move(ctx->txt);
+    service_info.txt = ctx->txt;  // copy: later calls need it too
     self->callback_(EventType::kServiceOnline, service_info);
   }
 }
