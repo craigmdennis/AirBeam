@@ -55,6 +55,12 @@ Same session, 30 clicks each:
 
 End-to-end delay for an app through `AirBeamASP.driver` also includes the app's Core Audio buffer, typically 5 to 12 ms.
 
+### Through the installed driver
+
+A Developer ID signed and notarized `AirBeamASP.driver` loads in `coreaudiod` on macOS 26. The calibration mode of `AirBeamLatency`, pointed at the AirBeam device with `--output_uid`, schedules each click through Core Audio and times it to the HomePod's output.
+
+Each stream settles at a fixed delay, steady within a few milliseconds, but that delay differs between streams: 529 ms in one run and 171 ms in the next. The direct RAOP path above gives 103 ms, so the driver adds a per-stream offset. The likely cause is how the driver anchors its RTP timeline to the wall clock when IO starts. The audio itself arrives from Core Audio on the device's own sample clock. Timestamping packets from the device's sample time would remove the offset. That change is not made yet.
+
 ## Firewall
 
 With the macOS application firewall on, an ad-hoc-signed `AirBeamLatency` or `AirBeamDoctor` never receives the HomePod's NTP timing requests. SETUP then fails with `500 Internal Server Error` after about 32 seconds. Signing the binary with a Developer ID certificate fixes it:
