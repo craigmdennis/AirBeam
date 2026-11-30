@@ -4,3 +4,5 @@
 /*.sh
 /*.log
 !run_airbeam_doctor.sh
+/build-release
+/dist
