@@ -1,82 +1,111 @@
 # AirBeam
 
-> A solution to address audio latency when using a HomePod as the system output device on macOS over RAOP.
+<img src="./resources/AirBeam.png" width="160" height="160" alt="AirBeam icon">
 
-<img src="./resources/AirBeam.png" width="200" height="200">
+AirBeam makes a HomePod usable as a Mac speaker for games, video calls, and anything else where sound has to keep up with the screen.
 
-[![macOS Build](https://github.com/ChenKS12138/AirBeam/actions/workflows/CI.yml/badge.svg)](https://github.com/ChenKS12138/AirBeam/actions/workflows/CI.yml)
-[![PRs Welcome](https://img.shields.io/badge/PRs-welcome-brightgreen.svg?style=flat-square)](http://makeapullrequest.com)
+## Why AirBeam exists
 
-[!["Buy Me A Coffee"](https://www.buymeacoffee.com/assets/img/custom_images/orange_img.png)](https://www.buymeacoffee.com/chenks12138)
+A Mac can already send its sound to a HomePod over AirPlay. AirPlay holds about two seconds of audio in a buffer before the HomePod plays it, so that several speakers in a home stay in step with each other. For music, nobody notices. For a game, a gunshot arrives two seconds after the muzzle flash, and the HomePod is unusable.
 
-## 🧪 Compare with Native Speaker & AirPlay
+AirBeam adds a separate speaker to the Mac's Sound settings for each HomePod on the network. Sound sent to that speaker goes to the HomePod over the older AirPlay 1 protocol, which lets the sender choose the playout delay. AirBeam asks for the shortest delay the HomePod plays without dropping audio, and sends the audio in smaller packets than AirPlay normally uses.
 
-🖥️ Test Environment
+## Install
 
-* **Laptop**: MacBook Pro 14-inch (2021)
-  * **OS**: macOS Sequoia 15.4
-  * **Network**: Wired Ethernet connection
-* **Speaker**: HomePod mini (2020)
-  * **OS**: 18.5
-  * **Network**: Connected via 5GHz Wi-Fi
+You need:
 
-> **⚠️ PLEASE TURN OFF MUTE BEFORE PLAYING THE VIDEOS!**
+- A Mac with Apple silicon (M1 or later). Intel Macs are not supported.
+- macOS 13 or later. Only macOS 26 is tested.
+- A HomePod or HomePod mini on the same network as the Mac.
 
-| Native Speaker  | Airplay | AirBeam |
-| ------------- | ------------- | ------------- |
-| <video src="https://github.com/user-attachments/assets/2b89ad33-e055-4cbe-95da-fc29a9156109.mp4">  | <video src="https://github.com/user-attachments/assets/40815cc9-0c97-4dd4-8b64-6e78be526605.mp4">| <video src="https://github.com/user-attachments/assets/defb753d-1c00-47cb-9ab6-cec83c31e919.mp4">|
+Steps:
 
+1. Download `AirBeam-0.1.0.dmg` from the [latest release](https://github.com/craigmdennis/AirBeam/releases/latest).
+2. Open the downloaded file. Drag **AirBeam** into the **Applications** folder.
+3. Open **AirBeam** from the Applications folder. If macOS asks whether to open an app downloaded from the internet, click **Open**.
+4. Click **Install**. When macOS asks for your Mac password, enter it.
+5. Open **Control Center**, click the arrow next to **Sound**, and choose your HomePod's name followed by **(Low Latency)**, for example **Living Room (Low Latency)**.
 
-##  📦 Installation
+The entry without "(Low Latency)" is macOS's own AirPlay output, with the two-second delay.
 
-There are several ways:
+The AirBeam app is needed only to install and uninstall. The low-latency speakers stay available after the app is closed and after the Mac restarts. The Mac's volume slider sets the HomePod's volume.
 
-* ~~⬇️ Download [the latest release on Github](https://github.com/ChenKS12138/AirBeam/releases)~~ There're some issue with pre-built release, I will fix it.
-* 🚀 Clone it and build it yourself
+### Uninstall
 
-## ⚙️ Usage
+Open **AirBeam** and click **Uninstall**. When macOS asks for your Mac password, enter it.
 
-1. Launch the app  
-2. Click **Install**  
-3. Select your output device in the macOS audio control panel  
+### If a HomePod does not appear
 
-<img width="748" alt="image" src="https://github.com/user-attachments/assets/24f7904b-7238-4815-89bb-3fc4519b4269" />
+- Wait a few seconds after installing. AirBeam finds HomePods on the network as they announce themselves.
+- Check that the Mac and the HomePod are on the same network.
+- Restart the Mac.
 
+Only HomePods appear. Other AirPlay speakers, such as an Apple TV or a Sonos speaker, are left out on purpose. Each HomePod in a stereo pair appears as its own speaker.
 
-## 🛠️ Build from Source
+## Results
+
+The delay was measured from the moment audio is sent to the moment the HomePod's sound reaches the Mac's microphone. A test tool plays a short click at a fixed interval and timestamps the send and the recording with the same clock. A calibration run through the Mac's own speakers measures the error of the method at under 1 ms.
+
+Test setup: HomePod mini (1st generation, software 26.6) on Wi-Fi, and a MacBook Pro (M1) on wired Ethernet.
+
+| Path | Median delay |
+|---|---|
+| macOS AirPlay output | about 2 seconds ([Shairport Sync documentation](https://github.com/mikebrady/shairport-sync)) |
+| AirBeam before these changes | 280 ms |
+| AirBeam audio sender, current settings | 103 ms, every click played |
+| Through the installed AirBeam speaker | 170 to 530 ms, varies per stream (see known issues) |
+
+No click played sooner than about 70 ms after it was sent, however early AirBeam asked for it. The HomePod mini drops audio that arrives less than about 90 ms before its play time, and the network adds 3 to 12 ms. A delay near 30 ms is out of reach on this HomePod over AirPlay 1.
+
+[docs/latency.md](docs/latency.md) holds every measurement table and the commands to repeat them.
+
+## Known issues
+
+- **The installed speaker has a varying delay.** Each stream through the installed speaker settles at a fixed delay, but that delay differs between streams, from about 170 to 530 ms. The audio sender reaches 103 ms on its own. The likely cause is that the driver times its packets from the wall clock at the moment a stream starts, while the audio arrives on Core Audio's own clock.
+- **Settings are measured on one model.** The playout settings come from a HomePod mini (1st generation). Other HomePod models are untested and may need different values.
+- **Apple silicon only.** The release build contains no Intel code.
+
+## How it works
+
+AirBeam has three parts:
+
+- **The driver** (`AirBeamASP.driver`) is a Core Audio plug-in built with [libASPL](https://github.com/gavv/libASPL). macOS loads it into its audio service, `coreaudiod`. The driver browses Bonjour for AirPlay receivers, keeps the HomePods, and adds one output device per HomePod.
+- **The audio sender** (`source/AirBeamCore/raop`) streams uncompressed audio to the HomePod over RAOP, the AirPlay 1 protocol. It sends a playout latency of -145 ms in its sync packets, which asks the HomePod to play earlier than its own schedule. It also sends 88 frames (2 ms) per packet, where AirPlay senders normally send 352 frames (8 ms).
+- **The app** (`AirBeam.app`) copies the driver into `/Library/Audio/Plug-Ins/HAL` and restarts `coreaudiod`.
+
+macOS loads a Core Audio plug-in only when it carries a Developer ID signature and Apple's notarization. The release build has both.
+
+## Build from source
+
+Requirements: Xcode command line tools, CMake 3.22 or later, and Ninja.
 
 ```shell
-git clone git@github.com:ChenKS12138/AirBeam.git
+git clone https://github.com/craigmdennis/AirBeam.git
 cd AirBeam
-cmake -S . -B build
-# or try `cmake -S . -B build -GNinja`, I prefer to use Ninja, it's faster.
+cmake -S . -B build -G Ninja
 cmake --build build --target AirBeam
 open build/source/AirBeam/AirBeam.app
 ```
 
-## 🪛 Troubleshooting
+An unsigned driver installs but macOS does not load it. To build a signed and notarized disk image, store notary credentials once, then run the release script:
 
 ```shell
-git clone git@github.com:ChenKS12138/AirBeam.git
-cd AirBeam
-bash ./run_airbeam_doctor.sh
-
-# This script will search for RAOP services on the network, you need to enter the number to select one, the script will transmit audio to the RAOP service, and print debug logs to the `mylog.log` file.
-# For feedback, please provide the `mylog.log` file.
+xcrun notarytool store-credentials <profile> --apple-id <apple-id> --team-id <team-id>
+SIGN_IDENTITY="Developer ID Application: <name> (<team-id>)" NOTARY_PROFILE=<profile> scripts/release.sh
 ```
 
-<img width="932" alt="image" src="https://github.com/user-attachments/assets/73ae18b9-c6f1-4437-95fb-0584353d2120" />
+The script writes `dist/AirBeam-<version>.dmg`.
 
+### Diagnostic tools
 
-## 🙏 Credits
+- **AirBeamDoctor** lists the AirPlay receivers on the network and streams a test file to the chosen one: `bash ./run_airbeam_doctor.sh`.
+- **AirBeamLatency** measures the delay with the Mac's microphone. Its usage is in [docs/latency.md](docs/latency.md).
 
-Parts of this project were inspired by or adapted from the following open source projects:
+When the macOS firewall is on, both tools need a Developer ID signature. Without one, the firewall blocks the timing requests that the HomePod sends back, and the HomePod refuses the stream after about 30 seconds.
 
-- [gavv/libASPL](https://github.com/gavv/libASPL) – for creating macOS Audio Server plugins.
-- [LinusU/rust-roap-player](https://github.com/LinusU/rust-raop-player) – reference for AirPlay integration.
+## Credits
 
-Huge thanks to their authors and contributors! 💖
+AirBeam is a fork of [ChenKS12138/AirBeam](https://github.com/ChenKS12138/AirBeam), which created the driver, the app, and the audio sender.
 
-## 🤝 Contributing
-
-Contributions are welcome! Feel free to open an issue or submit a PR.
+- [gavv/libASPL](https://github.com/gavv/libASPL) for building Core Audio plug-ins.
+- [LinusU/rust-raop-player](https://github.com/LinusU/rust-raop-player) as a reference for the RAOP protocol.
