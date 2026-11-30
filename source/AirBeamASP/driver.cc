@@ -282,7 +282,9 @@ class DriverHelper {
 
   void AddDevice(const BonjourBrowse::ServiceInfo& service_info) {
     aspl::DeviceParameters deviceParams;
-    deviceParams.Name = service_info.name;
+    // macOS lists its own AirPlay output under the plain HomePod name, so
+    // the suffix tells the two apart in Sound settings.
+    deviceParams.Name = service_info.name + " (Low Latency)";
     deviceParams.SampleRate = SampleRate;
     deviceParams.ChannelCount = ChannelCount;
     deviceParams.EnableMixing = true;

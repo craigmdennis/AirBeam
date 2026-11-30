@@ -50,6 +50,12 @@ class BonjourBrowse {
   BonjourBrowse();
   ~BonjourBrowse();
 
+  // Name to show for a DNS-SD service fullname such as
+  // "AABBCCDDEEFF@Living\032Room._raop._tcp.local.": the instance
+  // label, without the RAOP hardware-address prefix, with DNS-SD escapes
+  // ("\032", "\.") decoded. Gives "Living Room".
+  static std::string DisplayName(const std::string& fullname);
+
   bool startBrowse(const std::string& serviceType,
                    ServiceFoundCallback callback);
   void stop();
@@ -84,7 +90,6 @@ class BonjourBrowse {
       DNSServiceRef sdRef, DNSServiceFlags flags, uint32_t interfaceIndex,
       DNSServiceErrorType errorCode, const char* hostname,
       const struct sockaddr* address, uint32_t ttl, void* context);
-  static std::string extractShortName(const std::string& fullname);
   // RFC 6763 §4.3: instance names embedded in a fullname must escape '.'
   // and '\\' with a backslash so DNS-SD label boundaries stay unambiguous.
   static std::string escapeDnsSdInstance(const char* name);

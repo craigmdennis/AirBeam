@@ -2,6 +2,7 @@
 
 #include "bonjour_browse.h"
 
+#include <cctype>
 #include <memory>
 
 #include "helper/logger.h"
@@ -222,7 +223,7 @@ void DNSSD_API BonjourBrowse::GetAddrInfoCallback(
 
   if (self && self->callback_) {
     ServiceInfo service_info;
-    service_info.name = extractShortName(ctx->fullName);
+    service_info.name = DisplayName(ctx->fullName);
     service_info.fullname = ctx->fullName;
     service_info.ip = ipStr;
     service_info.port = ctx->port;
@@ -231,12 +232,27 @@ void DNSSD_API BonjourBrowse::GetAddrInfoCallback(
   }
 }
 
-std::string BonjourBrowse::extractShortName(const std::string& fullname) {
-  size_t pos = fullname.find("._");
-  if (pos != std::string::npos) {
-    return fullname.substr(0, pos);
+std::string BonjourBrowse::DisplayName(const std::string& fullname) {
+  std::string instance = fullname.substr(0, fullname.find("._"));
+  std::string out;
+  for (size_t i = 0; i < instance.size(); ++i) {
+    char c = instance[i];
+    auto digit = [&](size_t k) {
+      return std::isdigit(static_cast<unsigned char>(instance[k])) != 0;
+    };
+    if (c == '\\' && i + 3 < instance.size() && digit(i + 1) && digit(i + 2) &&
+        digit(i + 3)) {
+      out.push_back(static_cast<char>(std::stoi(instance.substr(i + 1, 3))));
+      i += 3;
+    } else if (c == '\\' && i + 1 < instance.size()) {
+      out.push_back(instance[++i]);
+    } else {
+      out.push_back(c);
+    }
   }
-  return fullname;
+  // RAOP prefixes the instance name with "<hardware address>@".
+  size_t at = out.find('@');
+  return at == std::string::npos ? out : out.substr(at + 1);
 }
 
 std::string BonjourBrowse::escapeDnsSdInstance(const char* name) {
