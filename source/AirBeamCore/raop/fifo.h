@@ -31,10 +31,11 @@ namespace raop {
 //   open          -> writer_closed (CloseWriter)
 //   open          -> stopped       (Stop)
 //   writer_closed -> stopped       (Stop)
+//   any state     -> open, empty   (Reset)
 //
 // CloseWriter() and Stop() are each idempotent. CloseWriter() after Stop() is
-// a no-op (already terminal). There is no transition back to open — once
-// either signal is raised the FIFO instance cannot be reused.
+// a no-op. Reset() is the only way back to open; call it only when no thread
+// is blocked in Read or Write.
 class ConcurrentByteFIFO {
  public:
   explicit ConcurrentByteFIFO(size_t capacity)
@@ -64,6 +65,8 @@ class ConcurrentByteFIFO {
   // Hard stop. Wakes all blocked waiters; subsequent blocking Read/Write
   // return 0 even if data remains. Idempotent.
   void Stop();
+  // Discards buffered bytes and returns to open. The drop counter is kept.
+  void Reset();
 
   // Total bytes dropped by TryWrite() because the FIFO was full or closed.
   // Lifetime-cumulative; uses relaxed atomics — value is a pure counter, no

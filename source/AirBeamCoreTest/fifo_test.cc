@@ -390,3 +390,22 @@ TEST(ConcurrentByteFIFOTest, StopAfterCloseWriterIsTerminal) {
   uint8_t out[3] = {};
   EXPECT_EQ(fifo.Read(out, 3), 0u);
 }
+// The driver stops the FIFO on every StopIO and must stream again on the next
+// StartIO. Reset() reopens it empty, so stale audio from before the pause is
+// not played late.
+TEST(ConcurrentByteFIFOTest, ResetReopensAfterStopAndClearsData) {
+  ConcurrentByteFIFO fifo(8);
+  uint8_t stale[3] = {1, 2, 3};
+  ASSERT_EQ(fifo.Write(stale, 3), 3u);
+  fifo.Stop();
+  ASSERT_EQ(fifo.TryWrite(stale, 3), 0u);
+
+  fifo.Reset();
+  EXPECT_TRUE(fifo.Empty());
+  uint8_t fresh[2] = {9, 8};
+  EXPECT_EQ(fifo.TryWrite(fresh, 2), 2u);
+  uint8_t out[2] = {};
+  EXPECT_EQ(fifo.Read(out, 2), 2u);
+  EXPECT_EQ(out[0], 9);
+  EXPECT_EQ(out[1], 8);
+}

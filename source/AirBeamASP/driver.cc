@@ -133,6 +133,9 @@ class RaopHandler : public aspl::ControlRequestHandler,
   void StartWorkers() {
     if (consumer_thread_.joinable()) return;
     stop_.store(false);
+    // StopWorkers stopped the FIFO on the previous StopIO. Without this,
+    // every StartIO after the first pause streamed silence.
+    fifo_.Reset();
 
     consumer_thread_ = std::thread([this]() {
       while (!stop_.load()) {

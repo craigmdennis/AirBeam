@@ -141,6 +141,13 @@ void ConcurrentByteFIFO::Stop() {
   not_empty_cv_.notify_all();
 }
 
+void ConcurrentByteFIFO::Reset() {
+  std::lock_guard<std::mutex> lock(mutex_);
+  head_ = tail_ = size_ = 0;
+  stopped_ = false;
+  writer_closed_ = false;
+}
+
 uint64_t ConcurrentByteFIFO::GetDropCount() const noexcept {
   return drops_.load(std::memory_order_relaxed);
 }
