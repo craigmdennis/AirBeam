@@ -140,6 +140,19 @@ TEST(RtpSyncPacketTest, CurrTimeNonZeroForNonZeroTimestamp) {
   EXPECT_EQ(pkt.curr_time.seconds, 10u);
 }
 
+// rtp_timestamp_latency is the timestamp the receiver plays at curr_time.
+// A negative latency asks for earlier playback and must not clamp to 0.
+TEST(RtpSyncPacketTest, LatencySignHandled) {
+  uint64_t ts = 44100ull * 100000;  // wider than 32 bits, like real timestamps
+  uint32_t ts32 = static_cast<uint32_t>(ts);
+  EXPECT_EQ(RtpSyncPacket::Build(ts, 44100, 1886, false).rtp_timestamp_latency,
+            ts32 - 1886u);
+  EXPECT_EQ(RtpSyncPacket::Build(ts, 44100, -441, false).rtp_timestamp_latency,
+            ts32 + 441u);
+  EXPECT_EQ(RtpSyncPacket::Build(ts, 44100, 0, false).rtp_timestamp_latency,
+            ts32);
+}
+
 TEST(RtpAudioPacketTest, Serialize) {
   RtpAudioPacket pkt;
   pkt.header = {0x80, 0x60, 0x1234};

@@ -101,12 +101,12 @@ bool Raop::SleepOrStop(std::chrono::milliseconds duration) {
                             [this]() { return stop_requested_.load(); });
 }
 
-void Raop::AcceptFrame() {
+void Raop::AcceptFrame(uint64_t frames) {
   if (!is_started_.load()) return;
   auto now = NtpTime::Now();
   uint64_t now_ts = now.IntoTimestamp(kSampleRate44100);
-  if (now_ts < (status_.head_ts + kPCMChunkLength)) {
-    uint64_t sleep_frames = (status_.head_ts + kPCMChunkLength) - now_ts;
+  if (now_ts < (status_.head_ts + frames)) {
+    uint64_t sleep_frames = (status_.head_ts + frames) - now_ts;
     auto sleep_duration =
         std::chrono::seconds(sleep_frames / kSampleRate44100) +
         std::chrono::nanoseconds(static_cast<uint32_t>(
@@ -136,7 +136,9 @@ ErrCode Raop::SendChunk(const RtpAudioPacketChunk& chunk) {
     ABDebugLog("audio_server_.Write failed, ret=%d", ret);
     return ret;
   }
-  status_.head_ts += kPCMChunkLength;
+  // Advance by the frames actually sent (4 bytes per stereo 16-bit frame),
+  // so a short chunk does not leave a gap in the RTP timeline.
+  status_.head_ts += chunk.len_ / 4;
   return kOk;
 }
 
@@ -344,11 +346,14 @@ ErrCode Raop::Record() {
     ABDebugLog("rtsp_client_.DoRequest failed, ret=%d", ret);
     return ret;
   }
-  if (!absl::SimpleAtoi(response.GetHeader("Audio-Latency"), &latency_)) {
+  if (!absl::SimpleAtoi(response.GetHeader("Audio-Latency"),
+                        &reported_latency_)) {
     ABDebugLog(
         "absl::SimpleAtoi(response.GetHeader(\"Audio-Latency\"), ...) failed");
     return kErrUnknown;
   }
+  latency_ = has_latency_override_ ? latency_override_
+                                   : static_cast<int64_t>(reported_latency_);
   return kOk;
 }
 

@@ -174,7 +174,7 @@ std::string RtpLostPacket::ToString() const {
 }
 
 RtpSyncPacket RtpSyncPacket::Build(uint64_t timestamp, uint64_t sample_rate,
-                                   uint64_t latency, bool first) {
+                                   int64_t latency, bool first) {
   RtpSyncPacket pkt;
   pkt.header.proto = 0x80 | (first ? 0x10 : 0x00);
   pkt.header.type = 0x54 | 0x80;
@@ -182,8 +182,10 @@ RtpSyncPacket RtpSyncPacket::Build(uint64_t timestamp, uint64_t sample_rate,
   pkt.curr_time = NtpTime::FromTimestamp(timestamp, kSampleRate44100);
 
   pkt.rtp_timestamp = static_cast<uint32_t>(timestamp);
+  // RTP timestamps are mod 2^32, so a negative latency (play earlier than
+  // the receiver's own scheduling) wraps correctly in uint32 arithmetic.
   pkt.rtp_timestamp_latency =
-      latency > timestamp ? 0 : static_cast<uint32_t>(timestamp - latency);
+      static_cast<uint32_t>(timestamp) - static_cast<uint32_t>(latency);
 
   return pkt;
 }

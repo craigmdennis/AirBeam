@@ -60,7 +60,7 @@ struct RtpSyncPacket {
   uint32_t rtp_timestamp;
 
   static RtpSyncPacket Build(uint64_t timestamp, uint64_t sample_rate,
-                             uint64_t latency, bool first);
+                             int64_t latency, bool first);
 
   std::string ToString() const;
   void Serialize(uint8_t* data) const;

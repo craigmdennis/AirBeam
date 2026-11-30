@@ -42,9 +42,20 @@ class Raop {
   void Stop();
   bool IsStarted() const { return is_started_.load(); }
 
-  void AcceptFrame();
+  // Sleeps until the next `frames` of audio are due by the wall clock.
+  void AcceptFrame(uint64_t frames = kPCMChunkLength);
   helper::ErrCode SendChunk(const RtpAudioPacketChunk& chunk);
   helper::ErrCode SetVolume(uint8_t volume);
+
+  // Playout latency, in 44.1 kHz frames, to send in sync packets instead of
+  // the receiver's Audio-Latency. Negative values ask the receiver to play
+  // earlier than it schedules by itself. Call before Start().
+  void SetLatencyOverride(int64_t frames) {
+    latency_override_ = frames;
+    has_latency_override_ = true;
+  }
+  uint64_t GetReportedLatency() const { return reported_latency_; }
+  int64_t GetLatency() const { return latency_; }
 
  private:
   helper::ErrCode GenerateID();
@@ -78,7 +89,10 @@ class Raop {
   std::string sid_;
   std::string sci_;
 
-  uint64_t latency_ = 0;
+  int64_t latency_ = 0;
+  uint64_t reported_latency_ = 0;
+  int64_t latency_override_ = 0;
+  bool has_latency_override_ = false;
   bool first_pkt_ = true;
   uint32_t ssrc_ = 0;
 
