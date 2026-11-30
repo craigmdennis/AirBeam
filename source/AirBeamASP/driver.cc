@@ -44,6 +44,23 @@ constexpr UInt32 ChannelCount = 2;
 // ceiling low; cuts worst-case backlog ~4× vs the prior 256 KB setting.
 const size_t kFiFOCapacity = 64 * 1024;
 
+// Audio frames per RTP packet. RAOP senders use 352 (8 ms). A smaller packet
+// is sent sooner after its first frame, so it waits less in the Mac and meets
+// the HomePod's arrival deadline with a more negative playout latency.
+constexpr uint64_t kPacketFrames = 88;  // 2 ms
+
+// Playout latency sent in RAOP sync packets, in 44.1 kHz frames. Negative
+// asks the HomePod to play earlier than its own Audio-Latency schedule.
+// Measured acoustically with AirBeamLatency on a HomePod mini (1st gen,
+// software 26.6), Mac on Ethernet, HomePod on Wi-Fi, 88-frame packets:
+//   receiver's Audio-Latency (1886), 352-frame packets: ~225-274 ms
+//   -6394 (-145 ms): ~103 ms send-to-sound, 40/40 clicks played
+//   -6615 (-150 ms): ~99 ms, 40/40;  -7056 (-160 ms): 26/30
+// Below about -155 ms packets arrive after the HomePod's deadline and are
+// dropped. ponytail: one value for every HomePod model; other models and
+// worse Wi-Fi may need a less negative value, so re-measure before changing.
+constexpr int64_t kPlayoutLatencyFrames = -6394;
+
 class RaopHandler : public aspl::ControlRequestHandler,
                     public aspl::IORequestHandler {
  public:
@@ -52,6 +69,7 @@ class RaopHandler : public aspl::ControlRequestHandler,
       : raop_(std::make_shared<Raop>(ip, port)),
         fifo_(kFiFOCapacity),
         device_(device) {
+    raop_->SetLatencyOverride(kPlayoutLatencyFrames);
     auto volume_control =
         device_.GetVolumeControlByIndex(kAudioObjectPropertyScopeOutput, 0);
     volume_control->SetScalarValue(0.5);
@@ -119,7 +137,7 @@ class RaopHandler : public aspl::ControlRequestHandler,
     consumer_thread_ = std::thread([this]() {
       while (!stop_.load()) {
         RtpAudioPacketChunk chunk, encoded;
-        size_t read_cnt = fifo_.Read(chunk.data_, sizeof(chunk.data_));
+        size_t read_cnt = fifo_.Read(chunk.data_, kPacketFrames * 4);
         if (read_cnt == 0) {
           if (stop_.load()) return;
           continue;
@@ -127,7 +145,7 @@ class RaopHandler : public aspl::ControlRequestHandler,
         chunk.len_ = read_cnt;
         PCMCodec::Encode(chunk, encoded);
         encoded.len_ = chunk.len_;
-        raop_->AcceptFrame();
+        raop_->AcceptFrame(kPacketFrames);
         if (raop_->SendChunk(encoded) != kOk) {
           // Network/peer dropped. Stop the worker; do not exit coreaudiod.
           return;
