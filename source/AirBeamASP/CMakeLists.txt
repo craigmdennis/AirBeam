@@ -1,7 +1,7 @@
 set(DRIVER_NAME "AirBeamASP")
-set(DRIVER_VERSION "1.0.0")
+set(DRIVER_VERSION "${PROJECT_VERSION}")
 set(DRIVER_COPYRIGHT "Copyright (c) chenks12138 authors")
-set(DRIVER_IDENTIFIER "airbeam.cattchen.top")
+set(DRIVER_IDENTIFIER "io.github.craigmdennis.AirBeamASP")
 set(DRIVER_UID "6BEC3E7D-8A3A-4E6D-8B9F-1F5B8A6C7D4A")
 set(DRIVER_ENTRYPOINT "AirBeamASPEntryPoint")
 

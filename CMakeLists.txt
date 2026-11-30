@@ -6,10 +6,13 @@ if(NOT DEFINED CMAKE_POLICY_VERSION_MINIMUM)
   set(CMAKE_POLICY_VERSION_MINIMUM 3.5)
 endif()
 
+# Oldest macOS the release build runs on. Only macOS 26 is tested.
+set(CMAKE_OSX_DEPLOYMENT_TARGET "13.0" CACHE STRING "Minimum macOS version")
+
 project(
   AirBeam
   LANGUAGES CXX
-  VERSION 1.0
+  VERSION 0.1.0
 )
 
 set(CMAKE_CXX_STANDARD 17)
