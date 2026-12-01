@@ -12,7 +12,7 @@ set(CMAKE_OSX_DEPLOYMENT_TARGET "13.0" CACHE STRING "Minimum macOS version")
 project(
   AirBeam
   LANGUAGES CXX
-  VERSION 0.1.0
+  VERSION 0.2.0
 )
 
 set(CMAKE_CXX_STANDARD 17)
