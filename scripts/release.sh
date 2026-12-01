@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
 # Builds AirBeam.app, signs and notarizes it with the embedded driver, and
-# packages it as dist/AirBeam-<version>.dmg.
+# packages it as dist/AirBeam-<version>.dmg, with the window background drawn
+# by scripts/dmg-background.swift into resources/dmg.
 #
 # Requires:
 #   SIGN_IDENTITY   a "Developer ID Application: ..." identity in the keychain
@@ -48,12 +49,16 @@ codesign --force --options runtime --timestamp --sign "$SIGN_IDENTITY" "$APP"
 codesign --verify --strict --verbose=2 "$APP"
 
 echo "== Building the disk image"
-STAGE="$BUILD/dmg"
-rm -rf "$STAGE" && mkdir -p "$STAGE" "$DIST"
-ditto "$APP" "$STAGE/AirBeam.app"
-ln -s /Applications "$STAGE/Applications"
+# dmgbuild writes the Finder window layout (background, icon positions)
+# directly, without scripting Finder.
+python3 -m venv "$BUILD/venv"
+"$BUILD/venv/bin/pip" install --quiet "dmgbuild>=1.6,<2"
+tiffutil -cathidpicheck "$ROOT/resources/dmg/background.png" \
+  "$ROOT/resources/dmg/background@2x.png" -out "$BUILD/background.tiff"
+mkdir -p "$DIST"
 rm -f "$DMG"
-hdiutil create -volname "AirBeam $VERSION" -srcfolder "$STAGE" -format UDZO "$DMG"
+"$BUILD/venv/bin/dmgbuild" -s "$ROOT/scripts/dmg-settings.py" \
+  -D app="$APP" -D background="$BUILD/background.tiff" "AirBeam $VERSION" "$DMG"
 codesign --force --timestamp --sign "$SIGN_IDENTITY" "$DMG"
 
 echo "== Notarizing the disk image"
