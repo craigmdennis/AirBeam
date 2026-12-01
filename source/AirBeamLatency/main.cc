@@ -49,6 +49,8 @@ ABSL_FLAG(double, interval, 3.0,
 ABSL_FLAG(int, volume, 40, "Receiver volume, percent.");
 ABSL_FLAG(int, packet_frames, 352,
           "Audio frames per RTP packet, 1 to 352. RAOP senders use 352.");
+ABSL_FLAG(double, gain, 1.0,
+          "Click level for the run without --ip, 0 to 1. Lower is quieter.");
 ABSL_FLAG(std::string, output_uid, "BuiltInSpeakerDevice",
           "Core Audio device UID for the calibration run (no --ip).");
 
@@ -269,6 +271,8 @@ std::vector<double> SendLocal(const std::string& output_uid, int clicks,
     fprintf(stderr, "Output device %s not found\n", output_uid.c_str());
     return sends;
   }
+  AudioQueueSetParameter(queue, kAudioQueueParam_Volume,
+                         static_cast<float>(absl::GetFlag(FLAGS_gain)));
   AudioQueueStart(queue, nullptr);
   std::this_thread::sleep_for(std::chrono::duration<double>(kPreRollSec));
   for (int c = 0; c < clicks; ++c) {
