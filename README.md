@@ -18,11 +18,9 @@ You need:
 - macOS 13 or later. Only macOS 26 is tested.
 - A HomePod or HomePod mini on the same network as the Mac.
 
-No release is published yet. Until one is, build the disk image as described in [Build from source](#build-from-source), then follow these steps from step 2.
-
 Steps:
 
-1. Download `AirBeam-0.1.0.dmg` from the [latest release](https://github.com/craigmdennis/AirBeam/releases/latest).
+1. Download [AirBeam-0.1.0.dmg](https://github.com/craigmdennis/AirBeam/releases/download/v0.1.0/AirBeam-0.1.0.dmg). Later versions are on the [releases page](https://github.com/craigmdennis/AirBeam/releases).
 2. Open the downloaded file. Drag **AirBeam** into the **Applications** folder.
 3. Open **AirBeam** from the Applications folder. If macOS asks whether to open an app downloaded from the internet, click **Open**.
 4. Click **Install**. When macOS asks for your Mac password, enter it.
@@ -107,6 +105,49 @@ The script writes `dist/AirBeam-<version>.dmg`.
 - **AirBeamLatency** measures the delay with the Mac's microphone. Its usage is in [docs/latency.md](docs/latency.md).
 
 When the macOS firewall is on, both tools need a Developer ID signature. Without one, the firewall blocks the timing requests that the HomePod sends back, and the HomePod refuses the stream after about 30 seconds.
+
+## Differences from upstream
+
+This repository is a fork of [ChenKS12138/AirBeam](https://github.com/ChenKS12138/AirBeam). The driver, the app, and the audio sender come from upstream. The fork changes them as follows.
+
+### Delay
+
+| | Upstream | This fork |
+|---|---|---|
+| Playout latency in sync packets | the HomePod's own value, 1886 frames (42.8 ms) | -145 ms, which asks the HomePod to play earlier |
+| Frames per packet | 352 (8 ms) | 88 (2 ms) |
+| RTP timestamps | numbered by frame count from the moment the stream starts | aligned to the sample time Core Audio gives each buffer |
+| Measured delay | 280 ms from the audio sender | 108 ms from an app playing a sound |
+
+Core Audio's first write of a stream starts 31 to 37 ms after the device clock starts. Numbered by frame count, the timestamps shifted by that gap. Before the alignment, measured streams settled at delays from 171 to 529 ms.
+
+### Reliability
+
+- **No exit on network errors.** Upstream calls `exit(-1)` on a network error. The driver runs inside `coreaudiod`, so the exit stops all audio on the Mac. The fork returns the error and stops the stream.
+- **No blocking in the audio thread.** Upstream writes to its buffer with a blocking call from Core Audio's real-time thread, which freezes all Mac audio when the buffer is full. The fork drops audio instead.
+- **No crash on Macs with two addresses.** Upstream frees the Bonjour address context in a callback that runs once per address. A receiver that advertises two addresses then makes the driver read freed memory.
+- **Correct sync timestamps.** Upstream converts RTP timestamps to NTP time with incorrect arithmetic. The fork corrects it, with unit tests.
+- **Audio after a pause.** The buffer between Core Audio and the audio sender reopens each time a stream starts.
+
+### Installation
+
+- **Signed and notarized release.** The upstream README states that its pre-built release has problems. A locally built, unsigned driver does not load on macOS 26. The fork's release is signed with a Developer ID and notarized, and `scripts/release.sh` builds it.
+- **Restart of the audio service.** After install and uninstall, the app restarts `coreaudiod` with `pkill`, run as root. System Integrity Protection blocks `launchctl kickstart` for `coreaudiod`. `killall` does not work either, because the app's privileged tool keeps the logged-in user as the real user ID, and `killall` then matches only that user's processes.
+
+### Device list
+
+- **HomePods only.** Upstream adds a device for every AirPlay 1 receiver, including Apple TVs, Sonos speakers, and Macs. The fork reads the model from each receiver's Bonjour record and keeps HomePods.
+- **Readable names.** Upstream shows the raw Bonjour name, such as `AABBCCDDEEFF@Living\032Room`. The fork shows `Living Room (Low Latency)`.
+
+### Measurement
+
+- **AirBeamLatency** measures the delay with the Mac's microphone. Upstream has no measurement tool.
+- [docs/latency.md](docs/latency.md) holds every measurement.
+
+### Unchanged
+
+- The first sound after silence can be lost, as listed under [Known issues](#known-issues).
+- The app's About tab links to the upstream repository and to the upstream author's Buy Me a Coffee page.
 
 ## Credits
 
