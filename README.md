@@ -12,6 +12,8 @@ AirBeam adds a separate speaker to the Mac's Sound settings for each HomePod on 
 
 ## Install
 
+<img width="640" height="400" alt="AirBeam 0 2 0 (Finder) 2026-12-01 at 12 10 31@2x" src="https://github.com/user-attachments/assets/07ca1f07-3df2-4e64-8ce8-f36c0f67c2fd" />
+
 You need:
 
 - A Mac with Apple silicon (M1 or later). Intel Macs are not supported.
@@ -22,15 +24,19 @@ Steps:
 
 1. Download the `.dmg` file of the latest version from the [releases page](https://github.com/craigmdennis/AirBeam/releases).
 2. Open the downloaded file. Drag **AirBeam** into the **Applications** folder.
-3. Open **AirBeam** from the Applications folder. If macOS asks whether to open an app downloaded from the internet, click **Open**.
-4. Click **Install**. When macOS asks for your Mac password, enter it.
-5. Open **Control Center**, click the arrow next to **Sound**, and choose your HomePod's name followed by **(Low Latency)**, for example **Living Room (Low Latency)**.
+4. Open **AirBeam** from the Applications folder. If macOS asks whether to open an app downloaded from the internet, click **Open**.
+5. Click **Install**. When macOS asks for your Mac password, enter it.
+6. Open **Control Center**, click the arrow next to **Sound**, and choose your HomePod's name followed by **(Low Latency)**, for example **Living Room (Low Latency)**.
+
+<img width="440" height="271" alt="AirBeam (AirBeam) 2026-12-01 at 12 11 03@2x" src="https://github.com/user-attachments/assets/616ef541-167d-4c4c-95e0-047f87b2ddf3" />
 
 The entry without "(Low Latency)" is macOS's own AirPlay output, with the two-second delay.
 
 The AirBeam app is needed only to install and uninstall. The low-latency speakers stay available after the app is closed and after the Mac restarts. The Mac's volume slider sets the HomePod's volume.
 
 ### Uninstall
+
+<img width="440" height="271" alt="AirBeam (AirBeam) 2026-12-01 at 12 10 54@2x" src="https://github.com/user-attachments/assets/3335f00f-1569-48f5-a81d-1bce39646bac" />
 
 Open **AirBeam**, click **Uninstall…**, and confirm. When macOS asks for your Mac password, enter it.
 
