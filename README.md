@@ -24,9 +24,9 @@ Steps:
 
 1. Download the `.dmg` file of the latest version from the [releases page](https://github.com/craigmdennis/AirBeam/releases).
 2. Open the downloaded file. Drag **AirBeam** into the **Applications** folder.
-4. Open **AirBeam** from the Applications folder. If macOS asks whether to open an app downloaded from the internet, click **Open**.
-5. Click **Install**. When macOS asks for your Mac password, enter it.
-6. Open **Control Center**, click the arrow next to **Sound**, and choose your HomePod's name followed by **(Low Latency)**, for example **Living Room (Low Latency)**.
+3. Open **AirBeam** from the Applications folder. If macOS asks whether to open an app downloaded from the internet, click **Open**.
+4. Click **Install**. When macOS asks for your Mac password, enter it.
+5. Open **Control Center**, click the arrow next to **Sound**, and choose your HomePod's name followed by **(Low Latency)**, for example **Living Room (Low Latency)**.
 
 <img width="440" height="271" alt="AirBeam (AirBeam) 2026-12-01 at 12 11 03@2x" src="https://github.com/user-attachments/assets/616ef541-167d-4c4c-95e0-047f87b2ddf3" />
 
