@@ -18,6 +18,8 @@ You need:
 - macOS 13 or later. Only macOS 26 is tested.
 - A HomePod or HomePod mini on the same network as the Mac.
 
+No release is published yet. Until one is, build the disk image as described in [Build from source](#build-from-source), then follow these steps from step 2.
+
 Steps:
 
 1. Download `AirBeam-0.1.0.dmg` from the [latest release](https://github.com/craigmdennis/AirBeam/releases/latest).
