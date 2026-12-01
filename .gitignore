@@ -6,3 +6,5 @@
 !run_airbeam_doctor.sh
 /build-release
 /dist
+.DS_Store
+/.impeccable
