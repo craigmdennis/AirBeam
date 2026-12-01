@@ -2,10 +2,7 @@
 
 #import <Cocoa/Cocoa.h>
 
+// The app's only window: driver status, the speakers the driver created,
+// and the install, uninstall, and Sound settings actions.
 @interface InstallViewController : NSViewController
-
-@property(nonatomic, assign) BOOL isInstalled;
-@property(nonatomic, strong) NSTextField *statusText;
-@property(nonatomic, strong) NSButton *actionButton;
-
 @end

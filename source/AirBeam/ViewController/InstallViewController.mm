@@ -3,14 +3,13 @@
 #import "InstallViewController.h"
 #include <AppKit/AppKit.h>
 #include <Foundation/Foundation.h>
+#import <CoreAudio/CoreAudio.h>
 #import <Security/Authorization.h>
 
 #include <string>
 #include <vector>
 
 static NSString *const kAirBeamASPPath = @"/Library/Audio/Plug-Ins/HAL/AirBeamASP.driver";
-static NSString *const kAirBeamInstallStatusChangedNotification =
-    @"AirBeamInstallStatusChangedNotification";
 
 // Run a tool under existing admin auth and return its actual exit code.
 //
@@ -94,138 +93,269 @@ static void KickCoreAudiod(AuthorizationRef authRef) {
   }
 }
 
-@implementation InstallViewController
+// Width of the window's content. The height follows from the content.
+static const CGFloat kContentWidth = 440;
+static NSString *const kSpeakerSuffix = @" (Low Latency)";
+static NSString *const kSoundSettingsURL =
+    @"x-apple.systempreferences:com.apple.Sound-Settings.extension";
 
-- (void)installStatusChanged:(NSNotification *)notification {
-  [self loadASPStatus];
+// Names of the output devices that AirBeamASP.driver created, sorted.
+static NSArray<NSString *> *AirBeamSpeakerNames() {
+  AudioObjectPropertyAddress devicesAddress = {kAudioHardwarePropertyDevices,
+                                               kAudioObjectPropertyScopeGlobal,
+                                               kAudioObjectPropertyElementMain};
+  UInt32 size = 0;
+  if (AudioObjectGetPropertyDataSize(kAudioObjectSystemObject, &devicesAddress, 0, NULL, &size) !=
+      noErr) {
+    return @[];
+  }
+  std::vector<AudioObjectID> devices(size / sizeof(AudioObjectID));
+  if (AudioObjectGetPropertyData(kAudioObjectSystemObject, &devicesAddress, 0, NULL, &size,
+                                 devices.data()) != noErr) {
+    return @[];
+  }
+  NSMutableArray<NSString *> *names = [NSMutableArray array];
+  for (AudioObjectID device : devices) {
+    AudioObjectPropertyAddress nameAddress = {kAudioObjectPropertyName,
+                                              kAudioObjectPropertyScopeGlobal,
+                                              kAudioObjectPropertyElementMain};
+    CFStringRef name = NULL;
+    UInt32 nameSize = sizeof(name);
+    if (AudioObjectGetPropertyData(device, &nameAddress, 0, NULL, &nameSize, &name) == noErr &&
+        name != NULL) {
+      if ([(NSString *)name hasSuffix:kSpeakerSuffix]) [names addObject:(NSString *)name];
+      CFRelease(name);
+    }
+  }
+  return [names sortedArrayUsingSelector:@selector(localizedCaseInsensitiveCompare:)];
 }
 
-- (void)loadASPStatus {
-  NSFileManager *fileManager = [NSFileManager defaultManager];
-  BOOL isDirectory;
-  BOOL fileExists = [fileManager fileExistsAtPath:kAirBeamASPPath isDirectory:&isDirectory];
-  self.isInstalled = fileExists && isDirectory;
+static NSTextField *Label(NSString *text, NSFont *font, NSColor *color) {
+  NSTextField *label = [NSTextField wrappingLabelWithString:text];
+  label.font = font;
+  label.textColor = color;
+  label.selectable = NO;
+  label.preferredMaxLayoutWidth = kContentWidth - 40;
+  return label;
+}
+
+@implementation InstallViewController {
+  BOOL _installed;
+  BOOL _busy;
+  NSImageView *_statusIcon;
+  NSTextField *_statusLabel;
+  NSTextField *_detailLabel;
+  NSTextField *_errorLabel;
+  NSButton *_primaryButton;
+  NSButton *_uninstallButton;
+  NSProgressIndicator *_spinner;
+}
+
+- (void)loadView {
+  self.view = [[[NSView alloc] initWithFrame:NSMakeRect(0, 0, kContentWidth, 200)] autorelease];
+
+  // Header: app icon, name, and one line on what the app does.
+  NSImageView *icon = [NSImageView imageViewWithImage:[NSApp applicationIconImage]];
+  [icon.widthAnchor constraintEqualToConstant:64].active = YES;
+  [icon.heightAnchor constraintEqualToConstant:64].active = YES;
+  NSTextField *title = Label(@"AirBeam", [NSFont systemFontOfSize:20 weight:NSFontWeightSemibold],
+                             [NSColor labelColor]);
+  NSTextField *subtitle =
+      Label(@"Low-latency HomePod speakers for your Mac.", [NSFont systemFontOfSize:13],
+            [NSColor secondaryLabelColor]);
+  NSStackView *titles = [NSStackView stackViewWithViews:@[ title, subtitle ]];
+  titles.orientation = NSUserInterfaceLayoutOrientationVertical;
+  titles.alignment = NSLayoutAttributeLeading;
+  titles.spacing = 2;
+  NSStackView *header = [NSStackView stackViewWithViews:@[ icon, titles ]];
+  header.alignment = NSLayoutAttributeCenterY;
+  header.spacing = 14;
+
+  // Status: a symbol and a short statement.
+  _statusIcon = [[[NSImageView alloc] init] autorelease];
+  _statusIcon.symbolConfiguration = [NSImageSymbolConfiguration
+      configurationWithPointSize:15
+                          weight:NSFontWeightRegular];
+  _statusLabel = Label(@"", [NSFont systemFontOfSize:13 weight:NSFontWeightSemibold],
+                       [NSColor labelColor]);
+  NSStackView *statusRow = [NSStackView stackViewWithViews:@[ _statusIcon, _statusLabel ]];
+  statusRow.alignment = NSLayoutAttributeCenterY;
+  statusRow.spacing = 6;
+
+  _detailLabel = Label(@"", [NSFont systemFontOfSize:13], [NSColor secondaryLabelColor]);
+  _errorLabel = Label(@"", [NSFont systemFontOfSize:12], [NSColor systemRedColor]);
+  _errorLabel.hidden = YES;
+
+  NSBox *separator = [[[NSBox alloc] init] autorelease];
+  separator.boxType = NSBoxSeparator;
+
+  // Buttons: the destructive, rarely used action on the left; the next step
+  // on the right as the default button.
+  _uninstallButton = [NSButton buttonWithTitle:@"Uninstall…"
+                                        target:self
+                                        action:@selector(uninstallClicked:)];
+  _spinner = [[[NSProgressIndicator alloc] init] autorelease];
+  _spinner.style = NSProgressIndicatorStyleSpinning;
+  _spinner.controlSize = NSControlSizeSmall;
+  _spinner.displayedWhenStopped = NO;
+  _primaryButton = [NSButton buttonWithTitle:@"Install"
+                                      target:self
+                                      action:@selector(primaryClicked:)];
+  _primaryButton.keyEquivalent = @"\r";
+  NSStackView *buttons = [[[NSStackView alloc] init] autorelease];
+  buttons.spacing = 8;
+  [buttons addView:_uninstallButton inGravity:NSStackViewGravityLeading];
+  [buttons addView:_spinner inGravity:NSStackViewGravityTrailing];
+  [buttons addView:_primaryButton inGravity:NSStackViewGravityTrailing];
+
+  NSStackView *content = [NSStackView
+      stackViewWithViews:@[ header, statusRow, _detailLabel, _errorLabel, separator, buttons ]];
+  content.orientation = NSUserInterfaceLayoutOrientationVertical;
+  content.alignment = NSLayoutAttributeLeading;
+  content.spacing = 10;
+  content.edgeInsets = NSEdgeInsetsMake(20, 20, 20, 20);
+  [content setCustomSpacing:20 afterView:header];
+  [content setCustomSpacing:16 afterView:_errorLabel];
+  [content setCustomSpacing:16 afterView:_detailLabel];
+  [content setCustomSpacing:16 afterView:separator];
+  content.translatesAutoresizingMaskIntoConstraints = NO;
+  [self.view addSubview:content];
+  [NSLayoutConstraint activateConstraints:@[
+    [content.leadingAnchor constraintEqualToAnchor:self.view.leadingAnchor],
+    [content.trailingAnchor constraintEqualToAnchor:self.view.trailingAnchor],
+    [content.topAnchor constraintEqualToAnchor:self.view.topAnchor],
+    [content.bottomAnchor constraintEqualToAnchor:self.view.bottomAnchor],
+    [self.view.widthAnchor constraintEqualToConstant:kContentWidth],
+    [separator.widthAnchor constraintEqualToAnchor:content.widthAnchor constant:-40],
+    [buttons.widthAnchor constraintEqualToAnchor:content.widthAnchor constant:-40],
+  ]];
 }
 
 - (void)viewDidLoad {
   [super viewDidLoad];
-  [self setUpView];
-  [self updateUI];
+  // Refresh when Core Audio's device list changes, which happens when
+  // coreaudiod restarts after install or uninstall and when a HomePod joins
+  // or leaves the network. The window lives as long as the app, so the
+  // listener is never removed.
+  __block InstallViewController *controller = self;
+  AudioObjectPropertyAddress devicesAddress = {kAudioHardwarePropertyDevices,
+                                               kAudioObjectPropertyScopeGlobal,
+                                               kAudioObjectPropertyElementMain};
+  AudioObjectAddPropertyListenerBlock(kAudioObjectSystemObject, &devicesAddress,
+                                      dispatch_get_main_queue(),
+                                      ^(UInt32, const AudioObjectPropertyAddress *) {
+                                        [controller refresh];
+                                      });
+  [self refresh];
 }
 
-- (void)setUpView {
-  NSStackView *mainHorizontalStackView = [[NSStackView alloc]
-      initWithFrame:NSMakeRect(20, self.view.bounds.size.height - 80, 300, 60)];
-  mainHorizontalStackView.orientation = NSUserInterfaceLayoutOrientationHorizontal;
-  mainHorizontalStackView.spacing = 8;
-  mainHorizontalStackView.alignment = NSLayoutAttributeTop;
-  [self.view addSubview:mainHorizontalStackView];
-  mainHorizontalStackView.translatesAutoresizingMaskIntoConstraints = NO;
-  [NSLayoutConstraint activateConstraints:@[
-    [mainHorizontalStackView.leadingAnchor constraintEqualToAnchor:self.view.leadingAnchor
-                                                          constant:20],
-    [mainHorizontalStackView.trailingAnchor constraintEqualToAnchor:self.view.trailingAnchor
-                                                           constant:-20],
-    [mainHorizontalStackView.topAnchor constraintEqualToAnchor:self.view.topAnchor constant:20]
-  ]];
+- (void)refresh {
+  BOOL isDirectory = NO;
+  _installed = [[NSFileManager defaultManager] fileExistsAtPath:kAirBeamASPPath
+                                                    isDirectory:&isDirectory] &&
+               isDirectory;
+  NSArray<NSString *> *speakers = _installed ? AirBeamSpeakerNames() : @[];
 
-  NSTextField *extensionsLabel = [[NSTextField alloc] initWithFrame:NSZeroRect];
-  extensionsLabel.stringValue = @"Status:";
-  extensionsLabel.editable = NO;
-  extensionsLabel.selectable = NO;
-  extensionsLabel.bordered = NO;
-  extensionsLabel.backgroundColor = [NSColor clearColor];
-  [mainHorizontalStackView addArrangedSubview:extensionsLabel];
-
-  NSStackView *rightVerticalStackView = [[NSStackView alloc] init];
-  rightVerticalStackView.orientation = NSUserInterfaceLayoutOrientationVertical;
-  rightVerticalStackView.spacing = 8;
-  rightVerticalStackView.alignment = NSLayoutAttributeLeading;
-  [mainHorizontalStackView addArrangedSubview:rightVerticalStackView];
-
-  self.statusText = [[NSTextField alloc] initWithFrame:NSZeroRect];
-  self.statusText.stringValue = @"Loading...";
-  self.statusText.editable = NO;
-  self.statusText.selectable = NO;
-  self.statusText.bordered = NO;
-  self.statusText.backgroundColor = [NSColor clearColor];
-  [rightVerticalStackView addArrangedSubview:self.statusText];
-  [self updateUI];
-
-  self.actionButton = [[NSButton alloc] initWithFrame:NSZeroRect];
-  [self.actionButton setEnabled:false];
-  [self.actionButton setTitle:@"Reset"];
-  [self.actionButton setBezelStyle:NSBezelStyleRounded];
-  [rightVerticalStackView addArrangedSubview:self.actionButton];
-}
-
-- (void)updateUI {
-  [self loadASPStatus];
-  if (self.isInstalled) {
-    self.statusText.stringValue = @"🟢 Installed";
-    [self.actionButton setTitle:@"Uninstall"];
-    [self.actionButton setEnabled:true];
-    self.actionButton.target = self;
-    [self.actionButton setAction:@selector(onActionBtnClicked)];
+  if (_installed) {
+    _statusIcon.image = [NSImage imageWithSystemSymbolName:@"checkmark.circle.fill"
+                                  accessibilityDescription:@"Installed"];
+    _statusIcon.contentTintColor = [NSColor systemGreenColor];
+    _statusLabel.stringValue = @"Driver installed";
   } else {
-    self.statusText.stringValue = @"🔴 Not Installed";
-    [self.actionButton setTitle:@"Install"];
-    [self.actionButton setEnabled:true];
-    self.actionButton.target = self;
-    [self.actionButton setAction:@selector(onActionBtnClicked)];
-  }
-}
-
-- (void)onActionBtnClicked {
-  BOOL current = self.isInstalled;
-  [self loadASPStatus];
-  if (current != self.isInstalled) {
-    [self updateUI];
-    return;
+    _statusIcon.image = [NSImage imageWithSystemSymbolName:@"circle.dashed"
+                                  accessibilityDescription:@"Not installed"];
+    _statusIcon.contentTintColor = [NSColor secondaryLabelColor];
+    _statusLabel.stringValue = @"Driver not installed";
   }
 
-  if (self.isInstalled) {
-    // Confirm before uninstalling — the action restarts coreaudiod and
-    // interrupts any audio currently routed through the AirBeam virtual
-    // devices. Install is not gated this way because it is reversible.
-    NSAlert *confirm = [[NSAlert alloc] init];
-    [confirm setMessageText:@"Uninstall AirBeam audio driver?"];
-    [confirm setInformativeText:@"This will remove the AirBeam virtual HomePod devices from "
-                                @"your audio menu and restart coreaudiod. Audio currently "
-                                @"routed through AirBeam will be interrupted."];
-    [confirm setAlertStyle:NSAlertStyleWarning];
-    // Order matters: the first button added becomes the default (Return).
-    // Cancel is the safe default to defend against an accidental double-
-    // click on the action button immediately after install.
-    NSButton *cancelButton = [confirm addButtonWithTitle:@"Cancel"];
-    cancelButton.keyEquivalent = @"\033";  // Escape
-    NSButton *uninstallButton = [confirm addButtonWithTitle:@"Uninstall"];
-    if (@available(macOS 11.0, *)) {
-      uninstallButton.hasDestructiveAction = YES;
-    }
-    NSModalResponse response = [confirm runModal];
-    [confirm release];
-    if (response != NSAlertSecondButtonReturn) {
-      return;
-    }
-    [self uninstallASP];
+  if (!_installed) {
+    _detailLabel.stringValue = @"Installing adds a low-latency speaker to Sound settings for "
+                               @"each HomePod on your network. macOS asks for your password.";
+  } else if (speakers.count == 0) {
+    _detailLabel.stringValue = @"No HomePods found yet. Check that the HomePod is on the same "
+                               @"network as this Mac. If one still does not appear, restart "
+                               @"the Mac.";
   } else {
-    [self installASP];
+    _detailLabel.stringValue = [NSString
+        stringWithFormat:@"In Control Center, under Sound, choose %@.",
+                         speakers.count == 1
+                             ? speakers.firstObject
+                             : [NSString stringWithFormat:@"one of: %@",
+                                                          [speakers componentsJoinedByString:@", "]]];
+  }
+
+  _primaryButton.title = _installed ? @"Open Sound Settings" : @"Install";
+  _primaryButton.enabled = !_busy;
+  _uninstallButton.hidden = !_installed;
+  _uninstallButton.enabled = !_busy;
+  if (_busy) {
+    [_spinner startAnimation:nil];
+  } else {
+    [_spinner stopAnimation:nil];
   }
 }
 
-- (void)installASP {
-  NSError *error = nil;
-  if (![self installDriverWithError:&error]) {
-    NSAlert *alert = [[NSAlert alloc] init];
-    [alert setMessageText:@"Install failed"];
-    [alert setInformativeText:[error localizedDescription]];
-    [alert setAlertStyle:NSAlertStyleCritical];
-    [alert addButtonWithTitle:@"OK"];
-    [alert runModal];
-    [alert release];
-    return;
+- (void)primaryClicked:(id)sender {
+  if (_installed) {
+    [[NSWorkspace sharedWorkspace] openURL:[NSURL URLWithString:kSoundSettingsURL]];
+  } else {
+    [self runPrivilegedStep:@"Install failed."
+                       work:^BOOL(NSError **error) {
+                         return [self installDriverWithError:error];
+                       }];
   }
+}
+
+- (void)uninstallClicked:(id)sender {
+  NSAlert *confirm = [[NSAlert alloc] init];
+  confirm.messageText = @"Uninstall AirBeam?";
+  confirm.informativeText = @"The low-latency HomePod speakers are removed from Sound settings. "
+                            @"Audio playing through them stops.";
+  confirm.alertStyle = NSAlertStyleWarning;
+  // The first button is the default for Return, so Cancel comes first.
+  NSButton *cancelButton = [confirm addButtonWithTitle:@"Cancel"];
+  cancelButton.keyEquivalent = @"\033";
+  [confirm addButtonWithTitle:@"Uninstall"].hasDestructiveAction = YES;
+  NSModalResponse response = [confirm runModal];
+  [confirm release];
+  if (response != NSAlertSecondButtonReturn) return;
+  [self runPrivilegedStep:@"Uninstall failed."
+                     work:^BOOL(NSError **error) {
+                       return [self uninstallDriverWithError:error];
+                     }];
+}
+
+// Runs an install or uninstall step off the main thread, with the spinner
+// shown and the buttons disabled. A failure shows `failurePrefix` and the
+// error's description below the status.
+- (void)runPrivilegedStep:(NSString *)failurePrefix work:(BOOL (^)(NSError **))work {
+  _busy = YES;
+  _errorLabel.hidden = YES;
+  [self refresh];
+  BOOL (^workCopy)(NSError **) = [[work copy] autorelease];
+  dispatch_async(dispatch_get_global_queue(QOS_CLASS_USER_INITIATED, 0), ^{
+    NSError *error = nil;
+    BOOL ok = workCopy(&error);
+    NSString *message =
+        ok ? nil
+           : [[NSString stringWithFormat:@"%@ %@", failurePrefix,
+                                         error.localizedDescription ?: @""] retain];
+    dispatch_async(dispatch_get_main_queue(), ^{
+      self->_busy = NO;
+      if (message) {
+        self->_errorLabel.stringValue = message;
+        self->_errorLabel.hidden = NO;
+        [message release];
+      }
+      [self refresh];
+      // coreaudiod takes a moment to restart and list the new devices. The
+      // device-list listener usually catches it; this covers a missed event.
+      dispatch_after(dispatch_time(DISPATCH_TIME_NOW, 3 * NSEC_PER_SEC),
+                     dispatch_get_main_queue(), ^{
+                       [self refresh];
+                     });
+    });
+  });
 }
 
 - (BOOL)installDriverWithError:(NSError **)error {
@@ -316,25 +446,7 @@ static void KickCoreAudiod(AuthorizationRef authRef) {
   AuthorizationFree(authorizationRef, kAuthorizationFlagDestroyRights);
 
   NSLog(@"AirBeamASP.driver copied successfully to %@", kAirBeamASPPath);
-  dispatch_async(dispatch_get_main_queue(), ^{
-    [self loadASPStatus];
-    [self updateUI];
-  });
   return YES;
-}
-
-- (void)uninstallASP {
-  NSError *error = nil;
-  if (![self uninstallDriverWithError:&error]) {
-    NSAlert *alert = [[NSAlert alloc] init];
-    [alert setMessageText:@"Uninstall failed"];
-    [alert setInformativeText:[error localizedDescription]];
-    [alert setAlertStyle:NSAlertStyleCritical];
-    [alert addButtonWithTitle:@"OK"];
-    [alert runModal];
-    [alert release];
-    return;
-  }
 }
 
 - (BOOL)uninstallDriverWithError:(NSError **)error {
@@ -399,15 +511,11 @@ static void KickCoreAudiod(AuthorizationRef authRef) {
   AuthorizationFree(authorizationRef, kAuthorizationFlagDestroyRights);
 
   NSLog(@"AirBeamASP.driver removed successfully from %@", kAirBeamASPPath);
-  dispatch_async(dispatch_get_main_queue(), ^{
-    [self loadASPStatus];
-    [self updateUI];
-  });
   return YES;
 }
 
 - (NSString *)title {
-  return @"Install";
+  return @"AirBeam";
 }
 
 @end

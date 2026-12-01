@@ -1,124 +1,99 @@
 // Copyright (c) 2025 ChenKS12138
 
 #import "AppDelegate.h"
-#include <AppKit/AppKit.h>
-#include <AppKit/NSToolbar.h>
 
-#include "ViewController/AboutViewController.h"
 #include "ViewController/InstallViewController.h"
 
-static NSString *const kAboutTabIdentifier = @"About";
-static NSString *const kInstallTabIdentifier = @"Install";
+static NSString *const kRepositoryURL = @"https://github.com/craigmdennis/AirBeam";
+static NSString *const kUpstreamURL = @"https://github.com/ChenKS12138/AirBeam";
+static NSString *const kUpstreamSupportURL = @"https://buymeacoffee.com/chenks12138";
 
-@implementation AppDelegate {
-  NSDictionary<NSString *, NSViewController *> *_viewControllers;
+@implementation AppDelegate
+
+#pragma mark - Menus
+
+static NSMenuItem *MenuItem(NSString *title, SEL action, NSString *key) {
+  return [[[NSMenuItem alloc] initWithTitle:title action:action keyEquivalent:key] autorelease];
 }
 
-- (instancetype)init {
-  _viewControllers = @{
-    kInstallTabIdentifier : [[InstallViewController alloc] init],
-    kAboutTabIdentifier : [[AboutViewController alloc] init],
+// The app has no nib, so it builds the standard menu bar itself.
+- (void)setUpMainMenu {
+  NSMenu *mainMenu = [[[NSMenu alloc] init] autorelease];
+
+  NSMenu *appMenu = [[[NSMenu alloc] initWithTitle:@"AirBeam"] autorelease];
+  NSMenuItem *about = MenuItem(@"About AirBeam", @selector(showAbout:), @"");
+  about.target = self;
+  [appMenu addItem:about];
+  [appMenu addItem:[NSMenuItem separatorItem]];
+  [appMenu addItem:MenuItem(@"Hide AirBeam", @selector(hide:), @"h")];
+  NSMenuItem *hideOthers = MenuItem(@"Hide Others", @selector(hideOtherApplications:), @"h");
+  hideOthers.keyEquivalentModifierMask = NSEventModifierFlagCommand | NSEventModifierFlagOption;
+  [appMenu addItem:hideOthers];
+  [appMenu addItem:MenuItem(@"Show All", @selector(unhideAllApplications:), @"")];
+  [appMenu addItem:[NSMenuItem separatorItem]];
+  [appMenu addItem:MenuItem(@"Quit AirBeam", @selector(terminate:), @"q")];
+  NSMenuItem *appMenuItem = [[[NSMenuItem alloc] init] autorelease];
+  appMenuItem.submenu = appMenu;
+  [mainMenu addItem:appMenuItem];
+
+  NSMenu *windowMenu = [[[NSMenu alloc] initWithTitle:@"Window"] autorelease];
+  [windowMenu addItem:MenuItem(@"Minimize", @selector(performMiniaturize:), @"m")];
+  [windowMenu addItem:MenuItem(@"Close", @selector(performClose:), @"w")];
+  NSMenuItem *windowMenuItem = [[[NSMenuItem alloc] init] autorelease];
+  windowMenuItem.submenu = windowMenu;
+  [mainMenu addItem:windowMenuItem];
+
+  NSApp.mainMenu = mainMenu;
+  NSApp.windowsMenu = windowMenu;
+}
+
+#pragma mark - About panel
+
+static void AppendLine(NSMutableAttributedString *text, NSString *prefix, NSString *linkTitle,
+                       NSString *url) {
+  NSMutableParagraphStyle *centered = [[[NSMutableParagraphStyle alloc] init] autorelease];
+  centered.alignment = NSTextAlignmentCenter;
+  NSDictionary *base = @{
+    NSFontAttributeName : [NSFont systemFontOfSize:11],
+    NSForegroundColorAttributeName : [NSColor secondaryLabelColor],
+    NSParagraphStyleAttributeName : centered,
   };
-  return self;
+  if (text.length > 0) {
+    [text appendAttributedString:[[[NSAttributedString alloc] initWithString:@"\n"
+                                                                  attributes:base] autorelease]];
+  }
+  [text appendAttributedString:[[[NSAttributedString alloc] initWithString:prefix
+                                                                attributes:base] autorelease]];
+  NSMutableDictionary *link = [[base mutableCopy] autorelease];
+  link[NSLinkAttributeName] = [NSURL URLWithString:url];
+  [text appendAttributedString:[[[NSAttributedString alloc] initWithString:linkTitle
+                                                                attributes:link] autorelease]];
+}
+
+- (void)showAbout:(id)sender {
+  NSMutableAttributedString *credits = [[[NSMutableAttributedString alloc] init] autorelease];
+  AppendLine(credits, @"", @"github.com/craigmdennis/AirBeam", kRepositoryURL);
+  AppendLine(credits, @"Based on ", @"ChenKS12138/AirBeam", kUpstreamURL);
+  AppendLine(credits, @"Support the original author: ", @"Buy Me a Coffee", kUpstreamSupportURL);
+  [NSApp orderFrontStandardAboutPanelWithOptions:@{NSAboutPanelOptionCredits : credits}];
 }
 
 #pragma mark - NSApplicationDelegate
 
-- (void)setupWindowMenu {
-  NSMenu *mainMenu = [NSApp mainMenu];
-  NSMenu *windowMenu = [[NSMenu alloc] initWithTitle:@"Window"];
-
-  NSMenuItem *closeItem = [[NSMenuItem alloc] initWithTitle:@"Close Window"
-                                                     action:@selector(performClose:)
-                                              keyEquivalent:@"w"];
-  [closeItem setKeyEquivalentModifierMask:NSEventModifierFlagCommand];
-  [windowMenu addItem:closeItem];
-
-  NSMenuItem *windowMenuItem = [[NSMenuItem alloc] init];
-  [windowMenuItem setSubmenu:windowMenu];
-
-  NSInteger windowMenuIndex = [mainMenu indexOfItemWithTitle:@"Window"];
-  if (windowMenuIndex == -1) {
-    [mainMenu addItem:windowMenuItem];
-  } else {
-    [mainMenu setSubmenu:windowMenu forItem:[mainMenu itemAtIndex:windowMenuIndex]];
-  }
-}
-
 - (void)applicationDidFinishLaunching:(NSNotification *)aNotification {
-  [self setupWindowMenu];
+  [self setUpMainMenu];
 
-  self.mainWindow =
-      [[NSWindow alloc] initWithContentRect:NSMakeRect(0, 0, 480, 320)
-                                  styleMask:(NSWindowStyleMaskTitled | NSWindowStyleMaskClosable |
-                                             NSWindowStyleMaskMiniaturizable)
-                                    backing:NSBackingStoreBuffered
-                                      defer:NO];
+  InstallViewController *controller = [[[InstallViewController alloc] init] autorelease];
+  self.mainWindow = [NSWindow windowWithContentViewController:controller];
+  self.mainWindow.styleMask &= ~NSWindowStyleMaskResizable;
+  self.mainWindow.title = @"AirBeam";
   [self.mainWindow center];
   [self.mainWindow makeKeyAndOrderFront:nil];
-
-  NSToolbar *toolbar = [[NSToolbar alloc] initWithIdentifier:@"AirBeamToolbar"];
-  [toolbar setDelegate:self];
-  toolbar.allowsUserCustomization = YES;
-  toolbar.autosavesConfiguration = NO;
-  toolbar.displayMode = NSToolbarDisplayModeIconAndLabel;
-
-  [self.mainWindow setToolbar:toolbar];
-  [self.mainWindow center];
-  [self.mainWindow makeKeyAndOrderFront:nil];
-
-  [self switchToTab:kInstallTabIdentifier];
+  [NSApp activateIgnoringOtherApps:YES];
 }
 
 - (BOOL)applicationShouldTerminateAfterLastWindowClosed:(NSApplication *)sender {
   return YES;
-}
-
-#pragma mark - NSToolbarDelegate
-
-- (NSArray<NSToolbarItemIdentifier> *)toolbarAllowedItemIdentifiers:(NSToolbar *)toolbar {
-  return @[
-    kInstallTabIdentifier,
-    kAboutTabIdentifier,
-  ];
-}
-
-- (NSArray<NSToolbarItemIdentifier> *)toolbarDefaultItemIdentifiers:(NSToolbar *)toolbar {
-  return @[ kInstallTabIdentifier, kAboutTabIdentifier ];
-}
-
-- (NSToolbarItem *)toolbar:(NSToolbar *)toolbar
-        itemForItemIdentifier:(NSToolbarItemIdentifier)itemIdentifier
-    willBeInsertedIntoToolbar:(BOOL)flag {
-  if ([itemIdentifier isEqualToString:kInstallTabIdentifier]) {
-    NSToolbarItem *item = [[NSToolbarItem alloc] initWithItemIdentifier:itemIdentifier];
-    item.label = kInstallTabIdentifier;
-    item.image = [NSImage imageNamed:NSImageNameBonjour];
-    item.action = @selector(toolbarButtonClicked:);
-    item.target = self;
-    return item;
-  }
-  if ([itemIdentifier isEqualToString:kAboutTabIdentifier]) {
-    NSToolbarItem *item = [[NSToolbarItem alloc] initWithItemIdentifier:itemIdentifier];
-    item.label = kAboutTabIdentifier;
-    item.image = [NSImage imageNamed:NSImageNameInfo];
-    item.action = @selector(toolbarButtonClicked:);
-    item.target = self;
-    return item;
-  }
-  return nil;
-}
-
-- (void)toolbarButtonClicked:(NSToolbarItem *)sender {
-  [self switchToTab:sender.itemIdentifier];
-}
-
-- (void)switchToTab:(NSString *)identifier {
-  NSViewController *vc = _viewControllers[identifier];
-  if (!vc) return;
-
-  self.mainWindow.contentViewController = vc;
-  self.mainWindow.title = vc.title ?: @"AirBeam";
 }
 
 @end

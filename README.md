@@ -32,7 +32,7 @@ The AirBeam app is needed only to install and uninstall. The low-latency speaker
 
 ### Uninstall
 
-Open **AirBeam** and click **Uninstall**. When macOS asks for your Mac password, enter it.
+Open **AirBeam**, click **Uninstall…**, and confirm. When macOS asks for your Mac password, enter it.
 
 ### If a HomePod does not appear
 
@@ -147,7 +147,7 @@ Core Audio's first write of a stream starts 31 to 37 ms after the device clock s
 ### Unchanged
 
 - The first sound after silence can be lost, as listed under [Known issues](#known-issues).
-- The app's About tab links to the upstream author's Buy Me a Coffee page. Its GitHub link points to this repository.
+- The About panel (**AirBeam → About AirBeam**) links to the upstream author's Buy Me a Coffee page, next to links to this repository and to upstream.
 
 ## Credits
 

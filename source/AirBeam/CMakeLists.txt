@@ -11,6 +11,7 @@ add_executable(AirBeam MACOSX_BUNDLE ${SOURCE_FILES})
 target_link_libraries(AirBeam
   "-framework Cocoa"
   "-framework Security"
+  "-framework CoreAudio"
 )
 
 # Add AirBeamASP as a target dependency
