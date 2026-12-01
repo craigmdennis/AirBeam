@@ -73,26 +73,18 @@ static int RunPrivilegedTool(AuthorizationRef authRef, const char *toolPath,
   return exitCode;
 }
 
-// Ask launchd to cycle coreaudiod cleanly. coreaudiod runs in the system
-// launchd domain (com.apple.audio.coreaudiod), so kicking it requires root
-// — hence the AuthorizationRef.
+// Restarts coreaudiod so it loads, or unloads, the driver. Killing it as root
+// makes launchd start it again at once. `launchctl kickstart` is not used:
+// System Integrity Protection blocks it for coreaudiod (exit code 150), which
+// left the old driver running until the Mac restarted.
 //
-// We intentionally do NOT surface kickstart's exit code as a failure of the
-// surrounding install/uninstall:
-//   - launchctl returns non-zero if the service is not currently loaded,
-//     which is benign — coreaudiod relaunches on next audio demand and will
-//     pick up the new bundle then.
-//   - If kickstart itself genuinely failed (e.g. user dismissed a follow-up
-//     auth prompt), the bundle copy already succeeded; the user can reboot
-//     to reload the driver if virtual devices don't appear.
-// The output log inside RunPrivilegedTool still records what happened.
+// A failure here does not fail the install or uninstall, because the bundle
+// copy already succeeded. Restarting the Mac then loads the driver.
 static void KickCoreAudiod(AuthorizationRef authRef) {
-  const char *kickArgs[] = {"kickstart", "-k", "system/com.apple.audio.coreaudiod", NULL};
-  int rc = RunPrivilegedTool(authRef, "/bin/launchctl", kickArgs);
+  const char *killArgs[] = {"coreaudiod", NULL};
+  int rc = RunPrivilegedTool(authRef, "/usr/bin/killall", killArgs);
   if (rc != 0) {
-    NSLog(@"KickCoreAudiod: launchctl kickstart returned %d (benign if "
-          @"coreaudiod was not loaded)",
-          rc);
+    NSLog(@"KickCoreAudiod: killall coreaudiod returned %d", rc);
   }
 }
 
@@ -265,8 +257,8 @@ static void KickCoreAudiod(AuthorizationRef authRef) {
   // Acquire admin auth up front. AuthorizationCreate itself does not prompt
   // — the system password sheet appears on the first AEWP call. Holding the
   // ref across the whole flow means the user sees at most one prompt
-  // regardless of whether we take the user-perm-success path (kickstart
-  // only) or the privileged-copy path (cp + kickstart).
+  // regardless of whether we take the user-perm-success path (restart
+  // only) or the privileged-copy path (cp + restart).
   AuthorizationRef authorizationRef = NULL;
   OSStatus authStatus = AuthorizationCreate(NULL, kAuthorizationEmptyEnvironment,
                                             kAuthorizationFlagDefaults, &authorizationRef);
