@@ -73,18 +73,24 @@ static int RunPrivilegedTool(AuthorizationRef authRef, const char *toolPath,
   return exitCode;
 }
 
-// Restarts coreaudiod so it loads, or unloads, the driver. Killing it as root
-// makes launchd start it again at once. `launchctl kickstart` is not used:
-// System Integrity Protection blocks it for coreaudiod (exit code 150), which
-// left the old driver running until the Mac restarted.
+// Restarts coreaudiod so it loads, or unloads, the driver. Stopping it as root
+// makes launchd start it again at once.
+//
+// - `launchctl kickstart` is blocked by System Integrity Protection for
+//   coreaudiod (exit code 150).
+// - `killall` matches only the real user's processes. The privileged tool
+//   keeps the real user ID of the person logged in, so it never matches
+//   coreaudiod, which runs as _coreaudiod.
+// - `pkill` matches by name regardless of owner, and the root effective user
+//   ID lets it signal coreaudiod.
 //
 // A failure here does not fail the install or uninstall, because the bundle
 // copy already succeeded. Restarting the Mac then loads the driver.
 static void KickCoreAudiod(AuthorizationRef authRef) {
-  const char *killArgs[] = {"coreaudiod", NULL};
-  int rc = RunPrivilegedTool(authRef, "/usr/bin/killall", killArgs);
+  const char *args[] = {"-x", "coreaudiod", NULL};
+  int rc = RunPrivilegedTool(authRef, "/usr/bin/pkill", args);
   if (rc != 0) {
-    NSLog(@"KickCoreAudiod: killall coreaudiod returned %d", rc);
+    NSLog(@"KickCoreAudiod: pkill -x coreaudiod returned %d", rc);
   }
 }
 
