@@ -20,7 +20,7 @@ You need:
 
 Steps:
 
-1. Download [AirBeam-0.1.0.dmg](https://github.com/craigmdennis/AirBeam/releases/download/v0.1.0/AirBeam-0.1.0.dmg). Later versions are on the [releases page](https://github.com/craigmdennis/AirBeam/releases).
+1. Download the `.dmg` file of the latest version from the [releases page](https://github.com/craigmdennis/AirBeam/releases).
 2. Open the downloaded file. Drag **AirBeam** into the **Applications** folder.
 3. Open **AirBeam** from the Applications folder. If macOS asks whether to open an app downloaded from the internet, click **Open**.
 4. Click **Install**. When macOS asks for your Mac password, enter it.
