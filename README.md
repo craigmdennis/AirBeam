@@ -147,7 +147,7 @@ Core Audio's first write of a stream starts 31 to 37 ms after the device clock s
 ### Unchanged
 
 - The first sound after silence can be lost, as listed under [Known issues](#known-issues).
-- The app's About tab links to the upstream repository and to the upstream author's Buy Me a Coffee page.
+- The app's About tab links to the upstream author's Buy Me a Coffee page. Its GitHub link points to this repository.
 
 ## Credits
 

@@ -47,7 +47,7 @@
 
   NSTextField *githubLabel = [[NSTextField alloc] initWithFrame:NSZeroRect];
   NSString *githubText = @"Github: ";
-  NSString *githubURL = @"https://github.com/chenks12138/AirBeam";
+  NSString *githubURL = @"https://github.com/craigmdennis/AirBeam";
   NSString *githubFullText = [githubText stringByAppendingString:githubURL];
 
   NSMutableAttributedString *githubAttrString =
