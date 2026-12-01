@@ -4,6 +4,7 @@
 
 #include <CoreAudio/AudioServerPlugIn.h>
 #include <CoreAudio/CoreAudio.h>
+#include <os/log.h>
 #include <arpa/inet.h>
 #include <fmt/core.h>
 #include <netinet/in.h>
@@ -29,6 +30,7 @@
 #include "raop/codec.h"
 #include "raop/fifo.h"
 #include "raop/raop.h"
+#include "raop/timeline.h"
 
 namespace {
 
@@ -95,12 +97,29 @@ class RaopHandler : public aspl::ControlRequestHandler,
                           const void* buff, UInt32 buffBytesSize) override {
     // Real-time audio thread — must never block. Drop on full instead of
     // freezing coreaudiod, which would silence all macOS audio.
-    fifo_.TryWrite(reinterpret_cast<const uint8_t*>(buff), buffBytesSize);
+    //
+    // The consumer gives the FIFO's frames consecutive RTP timestamps from
+    // the moment IO started, so FIFO position must equal device sample time.
+    // Gaps get silence and repeated samples are dropped; otherwise every
+    // later frame plays early or late by the difference.
+    constexpr uint64_t kBytesPerFrame = ChannelCount * sizeof(int16_t);
+    static const uint8_t kSilence[4096] = {};
+    const uint64_t frames = buffBytesSize / kBytesPerFrame;
+    auto align = timeline_.Align(timestamp, frames);
+    for (uint64_t left = align.silence_frames * kBytesPerFrame; left > 0;) {
+      size_t n = left < sizeof(kSilence) ? left : sizeof(kSilence);
+      fifo_.TryWrite(kSilence, n);
+      left -= n;
+    }
+    const uint64_t skip = align.skip_frames * kBytesPerFrame;
+    fifo_.TryWrite(reinterpret_cast<const uint8_t*>(buff) + skip,
+                   buffBytesSize - skip);
   }
 
  private:
   std::shared_ptr<Raop> raop_;
   ConcurrentByteFIFO fifo_;
+  DeviceTimeline timeline_;
   aspl::Device& device_;
   // Declared AFTER raop_ so it destructs FIRST (C++ destroys members in
   // reverse declaration order). Its volume-change callback captures `this`
@@ -136,6 +155,7 @@ class RaopHandler : public aspl::ControlRequestHandler,
     // StopWorkers stopped the FIFO on the previous StopIO. Without this,
     // every StartIO after the first pause streamed silence.
     fifo_.Reset();
+    timeline_.Reset();
 
     consumer_thread_ = std::thread([this]() {
       while (!stop_.load()) {
@@ -196,10 +216,16 @@ class RaopHandler : public aspl::ControlRequestHandler,
     // The first reset never saw it. Now that the thread is joined, this
     // reset definitely runs after any possible assignment.
     volume_observer_.reset();
-    // Surface accumulated audio drops in syslog so an operator inspecting a
-    // device-disconnect can tell whether bytes were lost on the producer side.
-    ABDebugLog("RaopHandler stopped, fifo drop bytes=%llu",
-               static_cast<unsigned long long>(fifo_.GetDropCount()));
+    // One line per stream, visible with
+    //   log stream --info --predicate 'eventMessage CONTAINS "AirBeam stream"'
+    // FIFO drops mean the sender fell behind; silence and skipped frames
+    // mean Core Audio's writes had gaps or repeats.
+    os_log_info(OS_LOG_DEFAULT,
+                "AirBeam stream stopped: fifo drop bytes=%{public}llu, "
+                "silence frames=%{public}llu, skipped frames=%{public}llu",
+                static_cast<unsigned long long>(fifo_.GetDropCount()),
+                static_cast<unsigned long long>(timeline_.SilenceTotal()),
+                static_cast<unsigned long long>(timeline_.SkipTotal()));
   }
 };
 
