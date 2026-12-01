@@ -59,7 +59,22 @@ End-to-end delay for an app through `AirBeamASP.driver` also includes the app's 
 
 A Developer ID signed and notarized `AirBeamASP.driver` loads in `coreaudiod` on macOS 26. The calibration mode of `AirBeamLatency`, pointed at the AirBeam device with `--output_uid`, schedules each click through Core Audio and times it to the HomePod's output.
 
-Each stream settles at a fixed delay, steady within a few milliseconds, but that delay differs between streams: 529 ms in one run and 171 ms in the next. The direct RAOP path above gives 103 ms, so the driver adds a per-stream offset. The likely cause is how the driver anchors its RTP timeline to the wall clock when IO starts. The audio itself arrives from Core Audio on the device's own sample clock. Timestamping packets from the device's sample time would remove the offset. That change is not made yet.
+The driver gives the FIFO's frames consecutive RTP timestamps from the moment IO starts, so a frame's position in the FIFO must equal its device sample time. Core Audio's first write of each stream starts after sample 0: the driver logged 1360 to 1620 frames (31 to 37 ms) of gap per stream. The driver fills each gap with silence and drops repeated frames (`DeviceTimeline` in `source/AirBeamCore/raop/timeline.h`). Without that alignment, the delay differed between streams, from 171 to 529 ms.
+
+Results with the alignment, 88-frame packets and -145 ms playout latency:
+
+| Run | Clicks played | Median | Range |
+|---|---|---|---|
+| Three streams of 12 clicks | 36 of 36 after each stream's first click | 105 to 110 ms | 104 to 110 ms |
+| One stream of 120 clicks, two minutes | 120 of 120 | 108 ms | 104 to 109 ms |
+
+The delay rises by about 4 ms over the first 20 seconds of a stream, while the HomePod synchronises its clock, then holds steady. The first click of a stream that starts with the click is lost while the driver connects to the HomePod.
+
+Each stream logs one line when it stops:
+
+```
+log stream --info --predicate 'eventMessage CONTAINS "AirBeam stream"'
+```
 
 ## Firewall
 

@@ -44,16 +44,18 @@ Only HomePods appear. Other AirPlay speakers, such as an Apple TV or a Sonos spe
 
 ## Results
 
-The delay was measured from the moment audio is sent to the moment the HomePod's sound reaches the Mac's microphone. A test tool plays a short click at a fixed interval and timestamps the send and the recording with the same clock. A calibration run through the Mac's own speakers measures the error of the method at under 1 ms.
+The delay was measured from the moment a sound is played to the moment the HomePod's sound reaches the Mac's microphone. A test tool plays a short click at a fixed interval and timestamps the click and the recording with the same clock. A calibration run through the Mac's own speakers measures the error of the method at under 1 ms.
 
 Test setup: HomePod mini (1st generation, software 26.6) on Wi-Fi, and a MacBook Pro (M1) on wired Ethernet.
 
 | Path | Median delay |
 |---|---|
 | macOS AirPlay output | about 2 seconds ([Shairport Sync documentation](https://github.com/mikebrady/shairport-sync)) |
-| AirBeam before these changes | 280 ms |
-| AirBeam audio sender, current settings | 103 ms, every click played |
-| Through the installed AirBeam speaker | 170 to 530 ms, varies per stream (see known issues) |
+| AirBeam audio sender with its original settings | 280 ms |
+| AirBeam audio sender, current settings | 103 ms |
+| An app playing through **Living Room (Low Latency)** | 108 ms, 120 of 120 clicks played over two minutes |
+
+The last row is the delay a game sees, apart from the game's own audio buffer, which is typically 5 to 12 ms.
 
 No click played sooner than about 70 ms after it was sent, however early AirBeam asked for it. The HomePod mini drops audio that arrives less than about 90 ms before its play time, and the network adds 3 to 12 ms. A delay near 30 ms is out of reach on this HomePod over AirPlay 1.
 
@@ -61,7 +63,8 @@ No click played sooner than about 70 ms after it was sent, however early AirBeam
 
 ## Known issues
 
-- **The installed speaker has a varying delay.** Each stream through the installed speaker settles at a fixed delay, but that delay differs between streams, from about 170 to 530 ms. The audio sender reaches 103 ms on its own. The likely cause is that the driver times its packets from the wall clock at the moment a stream starts, while the audio arrives on Core Audio's own clock.
+- **The first sound after silence can be lost.** AirBeam connects to the HomePod when sound starts, which takes a moment. A sound played in that moment does not reach the HomePod.
+- **The delay settles over the first 20 seconds.** It starts about 4 ms lower than its settled value while the HomePod synchronises its clock.
 - **Settings are measured on one model.** The playout settings come from a HomePod mini (1st generation). Other HomePod models are untested and may need different values.
 - **Apple silicon only.** The release build contains no Intel code.
 
@@ -69,7 +72,7 @@ No click played sooner than about 70 ms after it was sent, however early AirBeam
 
 AirBeam has three parts:
 
-- **The driver** (`AirBeamASP.driver`) is a Core Audio plug-in built with [libASPL](https://github.com/gavv/libASPL). macOS loads it into its audio service, `coreaudiod`. The driver browses Bonjour for AirPlay receivers, keeps the HomePods, and adds one output device per HomePod.
+- **The driver** (`AirBeamASP.driver`) is a Core Audio plug-in built with [libASPL](https://github.com/gavv/libASPL). macOS loads it into its audio service, `coreaudiod`. The driver browses Bonjour for AirPlay receivers, keeps the HomePods, and adds one output device per HomePod. It places each buffer Core Audio hands it at that buffer's position on the device clock, so every frame's timestamp matches the moment the app played it.
 - **The audio sender** (`source/AirBeamCore/raop`) streams uncompressed audio to the HomePod over RAOP, the AirPlay 1 protocol. It sends a playout latency of -145 ms in its sync packets, which asks the HomePod to play earlier than its own schedule. It also sends 88 frames (2 ms) per packet, where AirPlay senders normally send 352 frames (8 ms).
 - **The app** (`AirBeam.app`) copies the driver into `/Library/Audio/Plug-Ins/HAL` and restarts `coreaudiod`.
 
