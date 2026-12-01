@@ -372,23 +372,7 @@ static NSTextField *Label(NSString *text, NSFont *font, NSColor *color) {
     return NO;
   }
 
-  NSURL *destinationURL = [NSURL fileURLWithPath:kAirBeamASPPath];
   NSFileManager *fileManager = [NSFileManager defaultManager];
-
-  NSURL *destinationDirectoryURL = [destinationURL URLByDeletingLastPathComponent];
-  if (![fileManager fileExistsAtPath:[destinationDirectoryURL path] isDirectory:NULL]) {
-    NSError *createDirectoryError = nil;
-    if (![fileManager createDirectoryAtURL:destinationDirectoryURL
-               withIntermediateDirectories:YES
-                                attributes:nil
-                                     error:&createDirectoryError]) {
-      NSLog(@"Error creating destination directory: %@", createDirectoryError);
-      if (error != NULL) {
-        *error = createDirectoryError;
-      }
-      return NO;
-    }
-  }
 
   // Acquire admin auth up front. AuthorizationCreate itself does not prompt
   // — the system password sheet appears on the first AEWP call. Holding the
@@ -419,10 +403,16 @@ static NSTextField *Label(NSString *text, NSFont *font, NSColor *color) {
   if (!copied) {
     NSLog(@"Direct copy failed (%@); falling back to privileged copy.", copyError);
 
+    // A Mac with no audio driver installed has no HAL folder, and only root
+    // can create it inside /Library/Audio/Plug-Ins.
+    NSString *halDirectory = [kAirBeamASPPath stringByDeletingLastPathComponent];
+    const char *mkdirArgs[] = {"-p", [halDirectory UTF8String], NULL};
+    int cpStatus = RunPrivilegedTool(authorizationRef, "/bin/mkdir", mkdirArgs);
+
     // /bin/cp with an explicit arg vector — no shell interpretation of paths.
     const char *cpArgs[] = {"-R", [driverPathInBundle UTF8String], [kAirBeamASPPath UTF8String],
                             NULL};
-    int cpStatus = RunPrivilegedTool(authorizationRef, "/bin/cp", cpArgs);
+    if (cpStatus == 0) cpStatus = RunPrivilegedTool(authorizationRef, "/bin/cp", cpArgs);
     if (cpStatus != 0) {
       NSLog(@"Error executing privileged copy: %d", cpStatus);
       AuthorizationFree(authorizationRef, kAuthorizationFlagDestroyRights);
